@@ -175,7 +175,6 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
                     await client.query("UPDATE agent_steps SET responded_at=clock_timestamp(),status='finished',decision=$3 WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({status:(error as APICallError).statusCode,body:(error as APICallError).responseBody})]);
                     const recovered=(await client.query("SELECT pi_context_recovered FROM agent_runs WHERE id=$1",[run.id])).rows[0].pi_context_recovered;
                     if(recovered)await setState(client,run,"waiting_input",{type:"context_limit",question:"历史压缩后上游仍拒绝上下文，完整历史保留，请缩小输入。"},"AGENT_CONTEXT_LIMIT");
-                    else if(run.input.confirmCompression)await setState(client,run,"waiting_input",{type:"confirm_compression",question:"模型报告上下文超限。压缩并继续可能产生费用，也可结束本轮。"});
                     else{await client.query("UPDATE agent_runs SET pi_needs_compaction=true WHERE id=$1",[run.id]);await setState(client,run,"queued");}
                 },owner);throw error;
             }

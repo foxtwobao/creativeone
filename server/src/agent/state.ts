@@ -12,7 +12,7 @@ import { queuePiInput } from "./pi-inputs.js";
 export type Client = Pick<PoolClient, "query">;
 export type Run = {
     id: string; thread_id: string; user_id: string; project_id: string; status: string; execution_token: string | null;
-    pi_keep_recent:number|null; pi_needs_compaction:boolean; input: any; model_config: any; context: ModelMessage[]; skills: Record<string, any>; sources: Record<string, string>;
+    pi_needs_compaction:boolean; input: any; model_config: any; context: ModelMessage[]; skills: Record<string, any>; sources: Record<string, string>;
     revision: string | number; generation_revision: string | number; wait: any; wait_version: number;
     decision_count: number; token_count: string | number; budget_start: { decisions: number; tokens: number };
     context_checkpoint:ContextCheckpoint; context_anchor:number; input_token_ratio:number;

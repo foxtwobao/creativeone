@@ -5,7 +5,7 @@ export type AgentThread = {
     handoff?:{sessionId?:string;title:string;works:number;references:number;brief?:{brief?:string;approvedPlan?:string};plan?:Array<{title:string;status:string}>};
     id:string;projectId:string;title:string;activeRunId:string|null;creativeState:any;runs:AgentRun[];items:Array<{threadId:string;turnId:string;itemId:string;createdAt?:string;role:string;text:string;detail?:any}>};
 export type AgentAttachment={kind:"text";title:string;text:string}|{kind:"image"|"video"|"audio";title:string;url:string};
-export type AgentSubmission = {contextWindow?:number;confirmCompression?:boolean;effort?:string;style?:string;submissionId:string;goal:string;selectedNodeIds:string[];model:string;baseRevision:number;baseGenerationRevision:number;skillIds?:string[];attachments?:AgentAttachment[];clientId?:string};
+export type AgentSubmission = {contextWindow?:number;effort?:string;style?:string;submissionId:string;goal:string;selectedNodeIds:string[];model:string;baseRevision:number;baseGenerationRevision:number;skillIds?:string[];attachments?:AgentAttachment[];clientId?:string};
 type ContextRange={minimum:number;maximum:number;recommended:number;reserve:number};
 export type AgentAvailability={context?:ContextRange;modelContexts?:Record<string,ContextRange>;enabled:boolean;models:string[];imageModels:string[];inputCharacters:number;pollIntervalMs?:number};
 export const getAgentConfig=(signal?:AbortSignal) => cloudApi<AgentAvailability>("/agent/config",{signal});
@@ -24,7 +24,7 @@ export const submitAgentRun=(thread:string,input:AgentSubmission) => cloudApi<{r
 export type GenerationRevision = {nodeId?:string;model:string;prompt:string;parameters:Record<string,unknown>;references:string[];count?:number};
 export const reviseAgentGeneration=(run:string,waitVersion:number,revision:GenerationRevision)=>cloudApi(`/agent/runs/${run}/generation`,{method:"PATCH",body:JSON.stringify({...revision,waitVersion})});
 export const confirmAgentRun=(run:string,waitVersion:number,approve:boolean) => cloudApi(`/agent/runs/${run}/confirm`,{method:"POST",body:JSON.stringify({waitVersion,approve})});
-export const answerAgentRun=(run:string,waitVersion:number,action:string,text?:string,answers?:Record<string,string>,keepRecentTokens?:number) => cloudApi(`/agent/runs/${run}/input`,{method:"POST",body:JSON.stringify({waitVersion,action,text,answers,keepRecentTokens})});
+export const answerAgentRun=(run:string,waitVersion:number,action:string,text?:string,answers?:Record<string,string>) => cloudApi(`/agent/runs/${run}/input`,{method:"POST",body:JSON.stringify({waitVersion,action,text,answers})});
 export const cancelAgentRun=(run:string) => cloudApi(`/agent/runs/${run}/cancel`,{method:"POST"});
 export const renameAgentThread=(id:string,title:string)=>cloudApi(`/agent/threads/${id}`,{method:"PATCH",body:JSON.stringify({title})});
 export const deleteAgentThreads=(project:string,ids:string[])=>cloudApi(`/projects/${project}/agent/threads`,{method:"DELETE",body:JSON.stringify({ids})});

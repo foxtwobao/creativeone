@@ -42,8 +42,14 @@ export function AgentTrace({runId,selected}:{runId:string;selected:number}){
                     <span>{states[step.status]}{step.seconds!=null&&` · ${step.seconds.toFixed(2)} 秒`}</span>
                 </div>
                 <p className="text-muted-foreground">输入 {number(step.input)} · 读缓存 {number(step.cacheRead)} · 写缓存 {number(step.cacheWrite)} · 输出 {number(step.output)}</p>
+                {step.cachePrefix && <p className="text-muted-foreground">{{
+                    stable:"请求参数一致，已保留上次输入前缀。上游报告本次未命中缓存。",
+                    changed:"输入前缀或请求参数有变化。上游报告本次未命中缓存。",
+                    compacted:"上次请求生成了摘要，压缩后的输入前缀已更新。上游报告本次未命中缓存。",
+                }[step.cachePrefix]}</p>}
                 {step.compression&&<div className="rounded-lg bg-background px-2 py-1.5 leading-5">
                     <div>压缩前上下文 {number(step.compression.tokensBefore)} token</div>
+                    {step.compression.keepRecentTokens!=null&&<div>本次近期保留预算 {number(step.compression.keepRecentTokens)} token</div>}
                     <div>相邻推理输入 {number(step.compression.before?.input??null)} → {number(step.compression.after?.input??null)}</div>
                     <div>缓存读取 {number(step.compression.before?.cached??null)} → {number(step.compression.after?.cached??null)}</div>
                     <p className="text-muted-foreground">同一模型的相邻请求含新增内容，压缩后有新响应才显示用量。</p>

@@ -166,7 +166,25 @@ aiRouter.get("/usage-summary/agent/:runId", async (req,res)=>{
             extract(epoch FROM s.responded_at-s.created_at)::float8 AS seconds,
             (s.usage->>'input')::float8 AS input, (s.usage->>'output')::float8 AS output,
             (s.usage->>'cacheRead')::float8 AS "cacheRead", (s.usage->>'cacheWrite')::float8 AS "cacheWrite",
+            CASE WHEN s.kind='decision' AND s.usage->>'cacheRead'='0' AND jsonb_typeof(s.request->'payload'->'input')='array' THEN (
+                -- Compare recorded payloads on demand. Keep prompt text and routing keys server-side.
+                SELECT CASE WHEN prev.kind='compaction' THEN 'compacted'
+                    WHEN jsonb_typeof(prev.payload->'input')='array' THEN
+                        CASE WHEN (prev.payload-'input') IS DISTINCT FROM ((s.request->'payload')-'input') OR EXISTS (
+                            SELECT 1 FROM ROWS FROM (
+                                jsonb_array_elements(prev.payload->'input'),jsonb_array_elements(s.request->'payload'->'input')
+                            ) AS pair(earlier,later) WHERE earlier IS NOT NULL AND earlier IS DISTINCT FROM later
+                        ) THEN 'changed' ELSE 'stable' END
+                    END
+                FROM (
+                    SELECT a.kind,a.request->'payload' AS payload FROM agent_runs b JOIN agent_steps a ON a.run_id=b.id
+                    WHERE b.thread_id=r.thread_id AND b.user_id=r.user_id AND a.created_at<s.created_at
+                        AND a.decision->>'valid'='true'
+                    ORDER BY a.created_at DESC LIMIT 1
+                ) prev
+            ) END AS "cachePrefix",
             CASE WHEN s.compact_before IS NOT NULL THEN jsonb_build_object('tokensBefore',s.compact_before,
+                'keepRecentTokens',(s.request->>'keepRecentTokens')::bigint,
                 'before',${adjacent(true)},'after',${adjacent(false)}) END AS compression,
             coalesce(tools.items,'[]') AS tools
         FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id

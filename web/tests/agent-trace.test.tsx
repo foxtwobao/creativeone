@@ -37,8 +37,11 @@ test("trace renders only reported attempts and labels deferred tools and incompl
         };
         const html=render([step]);
         for(const label of ["未执行","第 2 次尝试","12 ms","70.0%","USD","其中缓存读取","当前记录"])expect(html).toContain(label);
-        const compacted=render([{...step,kind:"compaction",compression:{tokensBefore:860,before:{input:800,cached:600},after:{input:240,cached:80}}}]);
-        for(const label of ["压缩前上下文 860 token","相邻推理输入 800 → 240","缓存读取 600 → 80"])expect(compacted).toContain(label);
+        const compacted=render([{...step,kind:"compaction",compression:{tokensBefore:860,keepRecentTokens:320,before:{input:800,cached:600},after:{input:240,cached:80}}}]);
+        for(const label of ["压缩前上下文 860 token","本次近期保留预算 320 token","相邻推理输入 800 → 240","缓存读取 600 → 80"])expect(compacted).toContain(label);
+        expect(render([{...step,cacheRead:0,cachePrefix:"stable"}])).toContain("已保留上次输入前缀");
+        expect(render([{...step,cacheRead:0,cachePrefix:"changed"}])).toContain("请求参数有变化");
+        expect(render([{...step,cacheRead:0,cachePrefix:"compacted"}])).toContain("上次请求生成了摘要");
         const unknown=render([step,{...step,step:2,kind:"compaction",input:null,output:null,cacheRead:null,cacheWrite:null,status:"unknown",tools:[]}]);
         expect(unknown).toContain("结果未知");expect(unknown).toContain("暂无费用估算");expect(unknown).not.toContain("USD");
     }finally{client.clear();}

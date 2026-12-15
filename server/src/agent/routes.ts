@@ -24,7 +24,6 @@ import { assertCanvasManifest } from "./canvas-edit.js";
 const attachmentSchema=z.discriminatedUnion("kind",[z.object({kind:z.literal("text"),title:z.string(),text:z.string()}).strict(),z.object({kind:z.enum(["image","video","audio"]),title:z.string(),url:z.string()}).strict()]);
 export const runInputSchema=z.object({
     contextWindow:z.number().int().positive().optional(),
-    confirmCompression:z.boolean().optional(),
     effort:z.enum(["low","medium","high","xhigh"]).optional(),
     style:z.string().trim().optional(),
     submissionId:z.uuid(),goal:z.string().trim().min(1),selectedNodeIds:z.array(z.string().min(1)),model:z.string().min(1),baseRevision:z.number().int().positive(),baseGenerationRevision:z.number().int().nonnegative(),skillIds:z.array(z.string().min(1)).optional(),attachments:z.array(attachmentSchema).optional(),clientId:z.uuid().optional()}).strict();
@@ -171,7 +170,7 @@ export async function confirmRun(userId:string,id:string,value:unknown) {
 }
 export async function inputRun(userId:string,id:string,value:unknown) {
     await enabled();
-    const input=z.object({waitVersion:z.number().int(),action:z.enum(["reply","continue_budget","refresh","retry_authorization","continue_successes","resume_tasks","retry_compaction","correct_tool_arguments","end"]),keepRecentTokens:z.number().int().positive().optional(),text:z.string().optional(),answers:z.record(z.string(),z.string().trim().min(1)).optional()}).strict().parse(value);
+    const input=z.object({waitVersion:z.number().int(),action:z.enum(["reply","continue_budget","refresh","retry_authorization","continue_successes","resume_tasks","retry_compaction","correct_tool_arguments","end"]),text:z.string().optional(),answers:z.record(z.string(),z.string().trim().min(1)).optional()}).strict().parse(value);
     return transaction(async client => {
         let run=await lockRun(client,id,userId);
         const recoverFailed=input.action === "correct_tool_arguments" && run.status === "failed" && run.error === "AGENT_INVALID_TOOL_ARGUMENTS";
@@ -179,7 +178,6 @@ export async function inputRun(userId:string,id:string,value:unknown) {
         if (input.action === "end") {await setState(client,run,"cancelled");return;}
         if (run.status === "unknown") throw new HttpError(409,"AGENT_UNKNOWN_NOT_RETRYABLE");
         const type=run.wait?.type;
-        if(input.keepRecentTokens!==undefined && (input.action!=="retry_compaction" || type!=="retention_limit"))throw new HttpError(400,"AGENT_CONTEXT_WINDOW_INVALID");
         if (input.action === "correct_tool_arguments" && type === "tool_arguments") {
             const thread=(await client.query("SELECT active_run_id FROM agent_threads WHERE id=$1",[run.thread_id])).rows[0];
             if (thread.active_run_id && thread.active_run_id !== id) throw new HttpError(409,"AGENT_THREAD_BUSY");
@@ -198,13 +196,7 @@ export async function inputRun(userId:string,id:string,value:unknown) {
         else if (input.action === "refresh" && type === "conflict") {
             const project=await findCanvasProject(userId,run.project_id,client,true);
             await refreshSources(client,run,project,true,input.text || "");
-        } else if(input.action==="retry_compaction" && type==="retention_limit"){
-            if(!input.keepRecentTokens || input.keepRecentTokens>=run.wait.keepRecentTokens)throw new HttpError(400,"AGENT_CONTEXT_WINDOW_INVALID");
-            await client.query("UPDATE agent_runs SET pi_needs_compaction=true,pi_keep_recent=$2 WHERE id=$1",[id,input.keepRecentTokens]);
-            await item(client,run,"maintenance",`本次压缩近期保留预算调整为 ${input.keepRecentTokens} token，原始历史保留。`);
-            await setState(client,run,"queued");
-            return;
-        } else if (input.action === "retry_compaction" && ["compaction_failed","context_limit","confirm_compression"].includes(type)) {
+        } else if (input.action === "retry_compaction" && ["compaction_failed","context_limit"].includes(type)) {
             await client.query("UPDATE agent_runs SET pi_needs_compaction=true WHERE id=$1",[id]);
         } else if (input.action === "retry_authorization" && type === "authorization") {
             // No dispatched request is retried; requesting checkpoints recover as unknown.
@@ -223,7 +215,7 @@ export async function inputRun(userId:string,id:string,value:unknown) {
             await item(client,run,"user","查询或恢复原生成任务，不重新生成。");
             return;
         } else throw new HttpError(409,"AGENT_WAIT_CHANGED");
-        if(!run.input.compactAfter && type!=="confirm_compression")await item(client,run,"user",input.text || (input.action === "reply" && input.answers ? run.wait.questions.map((question:any)=>`${question.question}：${input.answers![question.id]}`).join("\n") : "") || ({continue_budget:"继续下一段推理预算",refresh:"使用当前画布重新决策",retry_authorization:authorizationPause(run.wait?.code).recovery === "service" ? "重新检查模型服务" : "重新检查授权",retry_compaction:"明确重试历史压缩",correct_tool_arguments:"修正工具参数并继续原运行"} as Record<string,string>)[input.action] || "已补充信息",{action:input.action,waitVersion:input.waitVersion,answers:input.answers});
+        if(!run.input.compactAfter && input.action!=="retry_compaction")await item(client,run,"user",input.text || (input.action === "reply" && input.answers ? run.wait.questions.map((question:any)=>`${question.question}：${input.answers![question.id]}`).join("\n") : "") || ({continue_budget:"继续下一段推理预算",refresh:"使用当前画布重新决策",retry_authorization:authorizationPause(run.wait?.code).recovery === "service" ? "重新检查模型服务" : "重新检查授权",retry_compaction:"明确重试历史压缩",correct_tool_arguments:"修正工具参数并继续原运行"} as Record<string,string>)[input.action] || "已补充信息",{action:input.action,waitVersion:input.waitVersion,answers:input.answers});
         await setState(client,run,"queued");
     });
 }

@@ -446,17 +446,13 @@ test("personal direction and optional reasoning apply only to the selected submi
     assert.match(JSON.stringify(fixture.requests[before].input),/胶片色彩/);
     assert.ok(!fixture.requests[before-1].reasoning);
 });
-test("confirmation preference pauses Pi before compression, explicit approval uses the same threshold",async()=>{
+test("automatic compression respects the configured threshold without a user roundtrip",async()=>{
     const ctx=await setup();
     await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"OLD"+i+"x".repeat(80000)},{role:"assistant",content:"已处理"+i}]).flat());
     const entries=await nativeEntries(ctx.thread),last=entries.findLast(e=>e.type==="message"&&e.message.role==="assistant");
     last.message.usage={input:448001,cacheRead:0,cacheWrite:0,output:4,totalTokens:448005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
     await db.query("UPDATE agent_pi_entries SET body=$3 WHERE thread_id=$1 AND entry_id=$2",[ctx.thread,last.id,JSON.stringify(last)]);
-    await db.query("UPDATE agent_runs SET input=input||$2::jsonb WHERE id=$1",[ctx.id,{confirmCompression:true}]);
-    const before=fixture.requests.length;await executeAgentRun(ctx.id);
-    const paused=await record(ctx.id);
-    assert.equal(paused.wait.type,"confirm_compression");assert.equal(fixture.requests.length,before);
-    await inputRun(ctx.user,ctx.id,{waitVersion:paused.wait_version,action:"retry_compaction"});
+    const before=fixture.requests.length;
     responses.push(modelText("早期内容摘要"),modelText("继续处理"));await executeAgentRun(ctx.id);
     assert.equal((await record(ctx.id)).status,"completed");assert.equal(fixture.requests.length,before+2);
     assert.equal((await nativeCheckpoint(ctx)).tokensBefore,448005);
@@ -1855,7 +1851,7 @@ test("model context preferences use the configured range and remain scoped to on
     await cancelRun(ctx.user,ctx.id);
     const limits=await readAgentConfig();
     const range={minimum:limits.recentContextTokens+limits.summaryTokens+limits.reserveTokens+1,maximum:limits.contextTokens+limits.reserveTokens};
-    const input={...ctx.input,submissionId:randomUUID(),contextWindow:range.minimum,confirmCompression:true,effort:"low"};
+    const input={...ctx.input,submissionId:randomUUID(),contextWindow:range.minimum,effort:"low"};
     for(const contextWindow of [range.minimum-1,range.maximum+1]){
         await assert.rejects(acceptRun(ctx.user,ctx.thread,{...input,contextWindow}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
     }
@@ -1863,7 +1859,6 @@ test("model context preferences use the configured range and remain scoped to on
     const saved=await record(run.id);
     assert.equal(saved.model_config.limits.contextTokens,range.minimum-limits.reserveTokens);
     assert.equal(saved.input.effort,"low");
-    assert.equal(saved.input.confirmCompression,true);
     assert.equal((await readAgentConfig()).contextTokens,limits.contextTokens);
     responses.push(modelText("已收到本轮目标"));await executeAgentRun(run.id);
     assert.equal((await record(run.id)).status,"completed");
@@ -1871,41 +1866,34 @@ test("model context preferences use the configured range and remain scoped to on
     assert.equal((await record(next.id)).model_config.limits.contextTokens,limits.contextTokens);
 });
 
-test("Pi retention mismatch pauses before billing and an explicit one-time smaller tail recovers",async()=>{
+test("Pi adapts retention locally without extra model attempts or changing the next budget",async()=>{
     const ctx=await setup(),before=fixture.requests.length;
     await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"旧轮"+i+"x".repeat(30000)},{role:"assistant",content:"已记录"}]).flat());
     const last=(await nativeEntries(ctx.thread)).at(-1);
     last.message.usage={input:649000,output:4,totalTokens:649004,cacheRead:0,cacheWrite:0};
     await db.query("UPDATE agent_pi_entries SET body=$2 WHERE thread_id=$1 AND entry_id=$3",[ctx.thread,JSON.stringify(last),last.id]);
     const original=await nativeEntries(ctx.thread);
-    await executeAgentRun(ctx.id);
-    const paused=await record(ctx.id);
-    assert.equal(paused.wait.type,"retention_limit");assert.equal(fixture.requests.length,before);
-    const reply={waitVersion:paused.wait_version,action:"retry_compaction"};
-    await assert.rejects(inputRun(ctx.user,ctx.id,{...reply,keepRecentTokens:64000}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
-    await inputRun(ctx.user,ctx.id,{...reply,keepRecentTokens:10000});
     responses.push(modelText("早期讨论摘要"),modelText("继续处理"));
     await executeAgentRun(ctx.id);
     const run=await record(ctx.id);
-    assert.equal(run.status,"completed");assert.equal(run.pi_keep_recent,null);
+    assert.equal(run.status,"completed");assert.equal(run.decision_count,2);
     assert.equal(run.model_config.limits.recentContextTokens,64000);
     assert.deepEqual((await nativeEntries(ctx.thread)).slice(0,original.length),original);
     assert.equal(fixture.requests.length,before+2);
     assert.equal(fixture.requests[before].max_output_tokens,16000);
+    const [summary]=(await db.query("SELECT request FROM agent_steps WHERE run_id=$1 AND kind='compaction'",[ctx.id])).rows;
+    assert.ok(summary.request.keepRecentTokens>0 && summary.request.keepRecentTokens<64000);
     assert.equal(Number((await db.query("SELECT compact_before FROM agent_steps WHERE run_id=$1 AND kind='compaction'",[ctx.id])).rows[0].compact_before),649004);
 });
-test("fresh input crossing the Pi threshold pauses before provider dispatch",async()=>{
+test("a first input past the trigger but inside the window is sent once without a summary",async()=>{
     const ctx=await setup(),before=fixture.requests.length;
     await cancelRun(ctx.user,ctx.id);
-    const run=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),confirmCompression:true,goal:"x".repeat(80000)});
+    const run=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"x".repeat(80000)});
     await db.query("UPDATE agent_runs SET model_config=jsonb_set(model_config,'{limits,contextTokens}','10000') WHERE id=$1",[run.id]);
-    await executeAgentRun(run.id);
-    const paused=await record(run.id);
-    assert.equal(paused.wait?.type,"confirm_compression");assert.equal(paused.decision_count,0);
-    assert.equal(fixture.requests.length,before);
-    assert.equal((await nativeEntries(ctx.thread)).filter(e=>e.type==="custom_message" && JSON.stringify(e.content).includes("x".repeat(80000))).length,0);
-    assert.equal((await db.query("SELECT 1 FROM agent_pi_inputs WHERE turn_id=$1 AND NOT delivered AND content LIKE $2",[run.id,"%"+ "x".repeat(80000)+"%"])).rowCount,1);
-    await cancelRun(ctx.user,run.id);
+    responses.push(modelText("收到"));await executeAgentRun(run.id);
+    assert.equal((await record(run.id)).status,"completed");
+    assert.equal(fixture.requests.length,before+1);
+    assert.equal(JSON.stringify(fixture.requests[before].input).split("x".repeat(80000)).length,2);
 });
 test("model context maximum, recommended window and output cap stay separate from summary and reserve",async()=>{
     const ctx=await setup();await cancelRun(ctx.user,ctx.id);
@@ -1927,16 +1915,15 @@ test("model context maximum, recommended window and output cap stay separate fro
 
 test("tool result crossing the compression threshold is saved before another request",async()=>{
     const ctx=await setup(),before=fixture.requests.length;
-    await db.query("UPDATE agent_runs SET input=input||$2::jsonb WHERE id=$1",[ctx.id,{confirmCompression:true}]);
+    await seedNativeHistory(ctx,Array.from({length:4},(_,i)=>[{role:"user",content:"old"+i+"x".repeat(4000)},{role:"assistant",content:"已收到"}]).flat());
     const tool=modelTool("read_nodes",{nodeIds:[ctx.source]});
     tool.usage={input_tokens:447986,output_tokens:13,total_tokens:447999};
-    responses.push(tool);
+    responses.push(tool,modelText("历史摘要"),modelText("完成"));
     await executeAgentRun(ctx.id);
-    const paused=await record(ctx.id);
-    assert.equal(paused.wait?.type,"confirm_compression");
-    assert.equal(fixture.requests.length,before+1);
+    assert.equal((await record(ctx.id)).status,"completed");
+    assert.equal(fixture.requests.length,before+3);
     assert.equal((await nativeEntries(ctx.thread)).filter(e=>e.message?.role==="toolResult").length,1);
-    await cancelRun(ctx.user,ctx.id);
+    assert.equal(fixture.requests.at(-1).input.filter((entry:any)=>entry.type==="function_call_output").length,1);
 });
 
 test("automatic preflight compacts a newly delivered prompt once and resumes with the original input",async()=>{

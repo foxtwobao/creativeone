@@ -14,7 +14,7 @@ const fields:Array<{key:Exclude<keyof AgentSettings,"enabled">;label:string;help
     {key:"modelRetries",label:"文本推理最大重试次数",help:"每次推理或摘要请求分别应用此上限，临时 HTTP 错误与断流共用额度；0 关闭。重试计入调用预算，可能计费；2 秒起退避，总等待期限不增加。"},
     {key:"contextTokens",label:"压缩触发量（token）",help:"估算输入达到此值时压缩历史；它不是模型窗口大小声明。"},
     {key:"reserveTokens",label:"安全预留（token）",help:"默认窗口为触发量加安全预留。为新增输入、工具结果与输出保留余量，单独设置摘要上限。"},
-    {key:"recentContextTokens",label:"近期保留预算（token）",help:"保留近期完整轮次与工具回执，原始历史始终保留。"},
+    {key:"recentContextTokens",label:"近期保留预算（token）",help:"优先保留近期轮次与工具回执。没有可压缩的历史时自动调低本次预算，原始历史始终保留。"},
     {key:"summaryTokens",label:"摘要预算（token）",help:"限制摘要长度；近期保留量与摘要预算之和必须小于压缩触发量。"},
     {key:"inputCharacters",label:"目标与文本附件上限（字符）",help:"超过时提示缩小输入，不自动截断。"},
     {key:"outputTokens",label:"单次输出上限（token）",help:"留空遵循上游默认额度，包含思考、回复及工具参数；截断时不执行不完整工具，不自动重试。"},

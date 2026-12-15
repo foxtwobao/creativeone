@@ -72,16 +72,7 @@ export function AgentRunControls({thread,busy,act,onFocusNode,draft,afterAnswer,
             </div>}
             {wait?.question && !argumentRecovery && !asking ? <p className="whitespace-pre-wrap text-sm leading-6">{wait.question}</p> : null}
             {wait?.type === "task_failure" ? <div className="space-y-2 text-xs">{wait.tasks.map((task:any) => <p key={task.id}>{task.id}：{taskLabels[task.status] || "待处理"}</p>)}<button type="button" disabled={busy} className={button} onClick={() => answer("resume_tasks")}>查询 / 恢复原任务</button>{wait.tasks.some((task:any) => task.status === "succeeded") ? <button type="button" disabled={busy} className={button} onClick={() => answer("continue_successes")}>使用成功项继续</button> : null}</div> : null}
-            {active && wait?.type==="retention_limit" && wait.keepRecentTokens>1 && <form key={interactionKey} className="flex flex-wrap items-center gap-2" onSubmit={event=>{
-                event.preventDefault();
-                const amount=Number(new FormData(event.currentTarget).get("keep"));
-                if(!Number.isSafeInteger(amount)||amount<=0||amount>=wait.keepRecentTokens)return;
-                void act(()=>answerAgentRun(active.id,active.waitVersion,"retry_compaction",undefined,undefined,amount));
-            }}>
-                <input type="number" required aria-label="本次近期保留量" name="keep" min={1} max={wait.keepRecentTokens-1} step={1} className="w-40 rounded-md border border-border bg-transparent px-2 py-1 text-sm" placeholder="本次保留 token" disabled={busy}/>
-                <Button size="small" htmlType="submit" disabled={busy}>仅本次调整并压缩</Button>
-            </form>}
-            {["compaction_failed","context_limit","confirm_compression"].includes(wait?.type) ? <Button size="small" disabled={busy} onClick={() => answer("retry_compaction")}>{wait?.type === "compaction_failed" ? "重试历史压缩" : "压缩历史并继续"}</Button> : null}
+            {["compaction_failed","context_limit"].includes(wait?.type) ? <Button size="small" disabled={busy} onClick={() => answer("retry_compaction")}>{wait?.type === "compaction_failed" ? "重试历史压缩" : "压缩历史并继续"}</Button> : null}
             {wait?.type === "budget" ? <Button size="small" disabled={busy} onClick={() => answer("continue_budget")}>继续下一段预算</Button> : null}
             {wait?.type === "conflict" ? <Button size="small" disabled={busy} onClick={() => answer("refresh")}>使用当前画布重新决策</Button> : null}
             {wait?.type === "authorization" ? <div className="space-y-2">{wait.recovery !== "service" ? <Link className="text-xs underline" to="/config">检查模型服务授权</Link> : <p>服务恢复后可继续原运行，已有成果保留。</p>}<Button size="small" disabled={busy} onClick={() => answer("retry_authorization")}>{wait.recovery === "service" ? "检查服务并继续" : "重新检查并继续"}</Button></div> : null}

@@ -60,7 +60,6 @@ export type AiConfig = {
     videoWatermark: string;
     videoFastMode: string;
     videoMode: string;
-    compressionMode: string;
     agentEffort: string;
     agentModels: string;
     hiddenImageQuality: string;
@@ -99,7 +98,6 @@ export const defaultConfig: AiConfig = {
     videoWatermark: "false",
     videoFastMode: "",
     videoMode: "frames",
-    compressionMode: "auto",
     agentEffort: "auto",
     agentModels: "{}",
     hiddenImageQuality: "",

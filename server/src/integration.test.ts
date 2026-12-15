@@ -1048,8 +1048,18 @@ test("assistant execution trace isolates the account and only returns public usa
     assert.doesNotMatch(JSON.stringify(rows),/private-/);
     assert.equal(rows[0].cacheRead,50);assert.equal(rows[0].input,100);
     assert.equal(rows[0].tools[0].ms,12);assert.deepEqual(rows[0].tools.map((t:any)=>t.status),["recorded","declined","deferred"]);
-    assert.deepEqual(rows[2].compression,{tokensBefore:448050,before:{input:150,cached:50},after:{input:63,cached:3}});
+    assert.deepEqual(rows[2].compression,{tokensBefore:448050,keepRecentTokens:null,before:{input:150,cached:50},after:{input:63,cached:3}});
     assert.equal(rows[1].status,"unknown");assert.equal(rows[1].input,null);
+    const bodies=[["private-A"],["private-A","private-B"],["private-C"],["private-C","private-D"]];
+    for(const [i,input] of bodies.entries()){
+        await db.query(`INSERT INTO agent_steps(run_id,step,item_id,status,kind,request,decision,usage,created_at)
+            VALUES($1,$2,$3,'finished','decision',$4,'{"valid":true}','{"input":10,"cacheRead":0}',now()+$2::integer*interval '1 second')`,
+            [run,i+5,randomUUID(),{payload:{input,prompt_cache_key:i===3?"private-other":"private-key"}}]);
+    }
+    await db.query(`UPDATE agent_steps SET request=$2,usage='{"input":60,"cacheRead":0}' WHERE run_id=$1 AND step=4`,[run,{payload:{input:["private-X"]}}]);
+    const trace=await (await call(url,alice)).json();
+    assert.deepEqual(trace.rows.slice(3).map((s:any)=>s.cachePrefix),["compacted","changed","stable","changed","changed"]);
+    assert.doesNotMatch(JSON.stringify(trace),/private-/);
     await db.query("DELETE FROM canvas_projects WHERE id=$1",[project]);
 });
 test("canvas acceptance is durable, owner scoped and idempotent; the worker uses saved input", async () => {
