@@ -57,9 +57,9 @@ export async function createCreativeSession(options:{
             durable=entries;
         }catch(error){failure=error;throw error;}
     };
-    const {session}=await createAgentSession({
+    const open=(sessionManager:SessionManager)=>createAgentSession({
         cwd:options.cwd,model:options.model,modelRuntime:options.runtime,thinkingLevel:"off",
-        sessionManager:manager,settingsManager:SettingsManager.inMemory({compaction:{enabled:false},retry:{enabled:false,provider:{maxRetries:0}},cacheWarming:"off"}),
+        sessionManager,settingsManager:SettingsManager.inMemory({compaction:{enabled:false},retry:{enabled:false,provider:{maxRetries:0}},cacheWarming:"off"}),
         tools:options.tools.map(tool=>tool.name),customTools:options.tools.map(tool=>({...tool,executionMode:"sequential",constrainedSampling:false,
             execute:async(...args:Parameters<typeof tool.execute>)=>{
                 assertActive();await flush();
@@ -75,6 +75,7 @@ export async function createCreativeSession(options:{
             getAppendSystemPrompt:()=>[],getAppendSystemPromptSources:()=>[],extendResources:()=>{},reload:async()=>{},
         },
     });
+    const {session}=await open(manager);
     session.agent.toolExecution="sequential";
     session.agent.streamFunction=async(...args)=>{
         assertActive();await flush();
@@ -112,6 +113,13 @@ export async function createCreativeSession(options:{
     };
     return {
         session,flush,
+        async previewUsage(inputs:Parameters<typeof session.sendCustomMessage>[0][],fresh=false){
+            // Preview pending inputs in Pi without committing them to the history being compacted.
+            const copy=SessionManager.inMemory(options.cwd,undefined,fresh?undefined:[manager.getHeader()!,...manager.getEntries()]);
+            for(const input of inputs)copy.appendCustomMessageEntry(input.customType,input.content,input.display,input.details);
+            const probe=await open(copy);
+            try{return probe.session.getContextUsage();}finally{probe.session.dispose();}
+        },
         prompt:(text:string)=>settle(()=>session.prompt(text,{expandPromptTemplates:false})),
         send:(message:Parameters<typeof session.sendCustomMessage>[0],triggerTurn=true)=>settle(()=>session.sendCustomMessage(message,{triggerTurn})),
         resume:()=>settle(()=>session.agent.continue()),

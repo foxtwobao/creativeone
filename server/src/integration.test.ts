@@ -1037,6 +1037,9 @@ test("assistant execution trace isolates the account and only returns public usa
     await db.query(`INSERT INTO agent_tool_receipts(run_id,call_id,name,input,result,elapsed_ms) VALUES
         ($1,'0','read_nodes','{}','{"content":"private-data"}',12),($1,'1','delete_nodes','{}','{"declined":true}',null),
         ($1,'2','request_user_input','{}','{"error":"AGENT_TOOL_DEFERRED"}',null)`,[run]);
+    await db.query(`INSERT INTO agent_steps(run_id,step,item_id,status,kind,request,decision,usage,compact_before,created_at)
+        VALUES($1,3,$2,'finished','compaction','{}','{"valid":true}',null,448050,now()+interval '1 second'),
+              ($1,4,$3,'finished','decision','{}','{"valid":true}','{"input":60,"cacheRead":3,"cacheWrite":0}',null,now()+interval '2 seconds')`,[run,randomUUID(),randomUUID()]);
     const url="/usage-summary/agent/"+run;
     assert.equal((await call(url,bob)).status,404);
     const result=await call(url,alice);
@@ -1045,6 +1048,7 @@ test("assistant execution trace isolates the account and only returns public usa
     assert.doesNotMatch(JSON.stringify(rows),/private-/);
     assert.equal(rows[0].cacheRead,50);assert.equal(rows[0].input,100);
     assert.equal(rows[0].tools[0].ms,12);assert.deepEqual(rows[0].tools.map((t:any)=>t.status),["recorded","declined","deferred"]);
+    assert.deepEqual(rows[2].compression,{tokensBefore:448050,before:{input:150,cached:50},after:{input:63,cached:3}});
     assert.equal(rows[1].status,"unknown");assert.equal(rows[1].input,null);
     await db.query("DELETE FROM canvas_projects WHERE id=$1",[project]);
 });

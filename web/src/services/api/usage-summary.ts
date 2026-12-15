@@ -31,7 +31,9 @@ export function fetchUsageDetails(start:string,end:string,row:UsageRow,signal:Ab
     return cloudApi<{rows:{id:string;status:string;createdAt:string;prompt?:string;response?:string;seconds:number|null;tokens:number|null}[]}>("/usage-summary?"+params,{signal});
 }
 
+type InputUsage={input:number|null;cached:number|null};
 export type AgentTraceStep = {
+    compression?:{tokensBefore:number;before:InputUsage|null;after:InputUsage|null}|null;
     step:number; kind:"decision"|"compaction"; model:string; runStatus:string;
     status:string; attempt:string|null; error:string|null; seconds:number|null;
     input:number|null; output:number|null; cacheRead:number|null; cacheWrite:number|null;

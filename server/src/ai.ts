@@ -148,6 +148,16 @@ aiRouter.get("/usage-summary", async (req, res) => {
 
 // The trace is scoped to one owned run. Never expose raw arguments, credentials or reasoning.
 aiRouter.get("/usage-summary/agent/:runId", async (req,res)=>{
+    // Compare adjacent reported requests in the same session and model. A manual
+    // compaction may not have a subsequent request until a later user turn.
+    const adjacent=(before:boolean)=>`(
+        SELECT jsonb_build_object('input',(a.usage->>'input')::bigint+(a.usage->>'cacheRead')::bigint+(a.usage->>'cacheWrite')::bigint,
+                                  'cached',(a.usage->>'cacheRead')::bigint)
+        FROM agent_runs b JOIN agent_steps a ON a.run_id=b.id
+        WHERE b.thread_id=r.thread_id AND b.user_id=r.user_id AND b.model_config->>'model'=r.model_config->>'model'
+            AND a.kind='decision' AND a.decision->>'valid'='true' AND a.created_at ${before?"<":">"} s.created_at
+        ORDER BY a.created_at ${before?"DESC":"ASC"} LIMIT 1
+    )`;
     const {rows}=await db.query(`
         SELECT s.step,s.kind,r.status AS "runStatus",r.model_config->>'model' AS model,
             CASE WHEN s.status IN ('requesting','unknown') THEN s.status
@@ -156,6 +166,8 @@ aiRouter.get("/usage-summary/agent/:runId", async (req,res)=>{
             extract(epoch FROM s.responded_at-s.created_at)::float8 AS seconds,
             (s.usage->>'input')::float8 AS input, (s.usage->>'output')::float8 AS output,
             (s.usage->>'cacheRead')::float8 AS "cacheRead", (s.usage->>'cacheWrite')::float8 AS "cacheWrite",
+            CASE WHEN s.compact_before IS NOT NULL THEN jsonb_build_object('tokensBefore',s.compact_before,
+                'before',${adjacent(true)},'after',${adjacent(false)}) END AS compression,
             coalesce(tools.items,'[]') AS tools
         FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
         LEFT JOIN LATERAL (

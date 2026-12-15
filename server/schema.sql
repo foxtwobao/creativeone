@@ -199,6 +199,8 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     request jsonb NOT NULL, decision jsonb, usage jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(run_id,step)
 );
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS compact_before bigint;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS pi_keep_recent integer;
 ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS responded_at timestamptz;
 ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 CREATE OR REPLACE FUNCTION record_task_completion() RETURNS trigger LANGUAGE plpgsql AS $$

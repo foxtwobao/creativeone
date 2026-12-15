@@ -42,6 +42,12 @@ export function AgentTrace({runId,selected}:{runId:string;selected:number}){
                     <span>{states[step.status]}{step.seconds!=null&&` · ${step.seconds.toFixed(2)} 秒`}</span>
                 </div>
                 <p className="text-muted-foreground">输入 {number(step.input)} · 读缓存 {number(step.cacheRead)} · 写缓存 {number(step.cacheWrite)} · 输出 {number(step.output)}</p>
+                {step.compression&&<div className="rounded-lg bg-background px-2 py-1.5 leading-5">
+                    <div>压缩前上下文 {number(step.compression.tokensBefore)} token</div>
+                    <div>相邻推理输入 {number(step.compression.before?.input??null)} → {number(step.compression.after?.input??null)}</div>
+                    <div>缓存读取 {number(step.compression.before?.cached??null)} → {number(step.compression.after?.cached??null)}</div>
+                    <p className="text-muted-foreground">同一模型的相邻请求含新增内容，压缩后有新响应才显示用量。</p>
+                </div>}
                 {step.error&&<p className="break-all">{step.error}</p>}
                 {step.tools.map((tool,i)=><div key={i} className="border-l border-border pl-2">
                     <div className="flex justify-between gap-2"><span>{Object.hasOwn(actions,tool.name)?actions[tool.name]:"工具操作"}</span><span>{states[tool.status]}{tool.ms!=null&&` · ${tool.ms} ms`}</span></div>

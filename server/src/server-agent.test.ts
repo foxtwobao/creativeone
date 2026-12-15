@@ -390,7 +390,7 @@ async function longHistory(ctx:Awaited<ReturnType<typeof setup>>,limits:Record<s
     return context;
 }
 test("automatic summaries preserve full history, current selection and recent complete rounds",async () => {
-    assert.equal(agentConfig!.contextTokens,260000);assert.equal(agentConfig!.recentContextTokens,64000);assert.equal(agentConfig!.summaryTokens,16000);
+    assert.equal(agentConfig!.contextTokens,448000);assert.equal(agentConfig!.recentContextTokens,64000);assert.equal(agentConfig!.summaryTokens,16000);
     const ctx=await setup(),history=await longHistory(ctx),before=fixture.requests.length;
     responses.push(modelText("旧需求要求角色一致、总时长不变，待当前画布确认。"),modelText("根据摘要继续处理"));
     await executeAgentRun(ctx.id);
@@ -450,7 +450,7 @@ test("confirmation preference pauses Pi before compression, explicit approval us
     const ctx=await setup();
     await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"OLD"+i+"x".repeat(80000)},{role:"assistant",content:"已处理"+i}]).flat());
     const entries=await nativeEntries(ctx.thread),last=entries.findLast(e=>e.type==="message"&&e.message.role==="assistant");
-    last.message.usage={input:260001,cacheRead:0,cacheWrite:0,output:4,totalTokens:260005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+    last.message.usage={input:448001,cacheRead:0,cacheWrite:0,output:4,totalTokens:448005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
     await db.query("UPDATE agent_pi_entries SET body=$3 WHERE thread_id=$1 AND entry_id=$2",[ctx.thread,last.id,JSON.stringify(last)]);
     await db.query("UPDATE agent_runs SET input=input||$2::jsonb WHERE id=$1",[ctx.id,{confirmCompression:true}]);
     const before=fixture.requests.length;await executeAgentRun(ctx.id);
@@ -459,7 +459,7 @@ test("confirmation preference pauses Pi before compression, explicit approval us
     await inputRun(ctx.user,ctx.id,{waitVersion:paused.wait_version,action:"retry_compaction"});
     responses.push(modelText("早期内容摘要"),modelText("继续处理"));await executeAgentRun(ctx.id);
     assert.equal((await record(ctx.id)).status,"completed");assert.equal(fixture.requests.length,before+2);
-    assert.equal((await nativeCheckpoint(ctx)).tokensBefore,260005);
+    assert.equal((await nativeCheckpoint(ctx)).tokensBefore,448005);
 });
 test("short history manual compression leaves the thread available and makes no billable request",async()=>{
     const ctx=await setup();responses.push(modelText("短回复"));await executeAgentRun(ctx.id);
@@ -492,11 +492,11 @@ test("Pi provider usage triggers compaction even when serialized history looks s
     const ctx=await setup(),context=Array.from({length:5},(_,index)=>[{role:"user",content:`OLD_ROUND_${index}:`+"x".repeat(80000)},{role:"assistant",content:`已处理第 ${index} 轮`}]).flat();
     await seedNativeHistory(ctx,context);
     const entries=await nativeEntries(ctx.thread),last=entries.findLast(entry=>entry.type==="message"&&entry.message.role==="assistant");
-    last.message.usage={input:4001,cacheRead:256000,cacheWrite:0,output:4,totalTokens:260005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+    last.message.usage={input:4001,cacheRead:444000,cacheWrite:0,output:4,totalTokens:448005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
     await db.query("UPDATE agent_pi_entries SET body=$3 WHERE thread_id=$1 AND entry_id=$2",[ctx.thread,last.id,JSON.stringify(last)]);
     assert.ok(Buffer.byteLength(JSON.stringify(entries))/3<260000);
     const saved=await nativeEntries(ctx.thread),before=fixture.requests.length;responses.push(modelText("较早轮次已完成，后续按保留原文继续。"),modelText("继续当前需求"));await executeAgentRun(ctx.id);
-    assert.equal((await record(ctx.id)).status,"completed");assert.equal(fixture.requests.length,before+2);assert.equal((await nativeCheckpoint(ctx)).tokensBefore,260005);
+    assert.equal((await record(ctx.id)).status,"completed");assert.equal(fixture.requests.length,before+2);assert.equal((await nativeCheckpoint(ctx)).tokensBefore,448005);
     assert.equal(fixture.requests[before].max_output_tokens,16000);assert.equal(Object.hasOwn(fixture.requests[before],"tools"),false);
     const next=JSON.stringify(fixture.requests[before+1].input);assert.equal(next.includes("OLD_ROUND_0"),false);assert.ok(next.includes("OLD_ROUND_3"));
     assert.deepEqual((await nativeEntries(ctx.thread)).slice(0,saved.length),saved);
@@ -572,7 +572,7 @@ test("checkpoint preparation backs up all records, rejects unknown versions and 
         await client.query("UPDATE agent_runs SET storage_version=1,context_checkpoint=$2 WHERE id=$1",[runId,JSON.stringify({...emptyCheckpoint,version:999})]);await assert.rejects(()=>prepareAgentCompaction(client,directory,agentConfig),/Unknown or invalid context checkpoint/);assert.deepEqual(await readdir(directory),[]);
         await client.query("UPDATE agent_runs SET context_checkpoint=$2 WHERE id=$1",[runId,JSON.stringify(emptyCheckpoint)]);
         const prepared=await prepareAgentCompaction(client,directory,agentConfig);assert.equal(prepared.updated,1);const backup=JSON.parse(await readFile(prepared.backup,"utf8"));assert.equal(backup.version,1);assert.deepEqual(backup.tables.agent_runs[0].context,context);assert.equal(backup.tables.agent_items[0].text,"原始完整消息");assert.equal((await stat(prepared.backup)).mode&0o777,0o600);
-        const changed=(await client.query("SELECT * FROM agent_runs WHERE id=$1",[runId])).rows[0];assert.deepEqual(changed.context,context);assert.equal(changed.context_anchor,2);assert.equal(changed.model_config.limits.contextTokens,260000);assert.equal(changed.model_config.limits.tokenBudget,80000);assert.equal(changed.model_config.limits.contextCharacters,undefined);assert.equal(changed.wait.question,"保留原问题");assert.equal(changed.status,"waiting_input");
+        const changed=(await client.query("SELECT * FROM agent_runs WHERE id=$1",[runId])).rows[0];assert.deepEqual(changed.context,context);assert.equal(changed.context_anchor,2);assert.equal(changed.model_config.limits.contextTokens,agentConfig.contextTokens);assert.equal(changed.model_config.limits.tokenBudget,80000);assert.equal(changed.model_config.limits.contextCharacters,undefined);assert.equal(changed.wait.question,"保留原问题");assert.equal(changed.status,"waiting_input");
         const second=await prepareAgentCompaction(client,directory,agentConfig);assert.equal(second.updated,0);assert.notEqual(second.backup,prepared.backup);assert.deepEqual(JSON.parse(await readFile(prepared.backup,"utf8")),backup);
     } finally {await client.end();await db.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);await rm(directory,{recursive:true,force:true});}
 });
@@ -1407,8 +1407,8 @@ test("admin settings require admin rights, validate complete boundaries and reje
         assert.deepEqual(writes.map(result=>result.status).sort(),[200,409]);
         assert.equal((await readAgentSettings()).revision,original.revision+1);
         const visible=(await api.call(randomUUID(),"GET","/agent/config")).body;
-        assert.deepEqual(visible.context,{minimum:original.recentContextTokens+2*original.summaryTokens+1,maximum:original.contextTokens+original.summaryTokens,reserve:original.summaryTokens});
-        assert.deepEqual(Object.keys(visible).sort(),["context","enabled","imageModels","inputCharacters","models","pollIntervalMs","protocolVersion"].sort());assert.equal(JSON.stringify(visible).includes("revision"),false);
+        assert.deepEqual(visible.context,{minimum:original.recentContextTokens+original.summaryTokens+original.reserveTokens+1,maximum:original.contextTokens+original.reserveTokens,recommended:original.contextTokens+original.reserveTokens,reserve:original.reserveTokens});
+        assert.deepEqual(Object.keys(visible).sort(),["context","modelContexts","enabled","imageModels","inputCharacters","models","pollIntervalMs","protocolVersion"].sort());assert.equal(JSON.stringify(visible).includes("revision"),false);
     }finally{await saveAgentSettings({...original,revision:(await readAgentSettings()).revision});await api.close();}
 });
 test("missing database settings stay off and environment JSON cannot override database configuration",async()=>{
@@ -1468,10 +1468,15 @@ test("model capability administration persists eligibility and rejects unrelated
         assert.equal((await api.call(admin,"PUT","/admin/channels/text",{...payload(text),model_capabilities:{unknown:{agentEnabled:true,imageInput:false}}})).status,400);
         assert.equal((await api.call(admin,"PUT","/admin/channels/image",{...payload(image),model_capabilities:{"image-model":{agentEnabled:true,imageInput:true}}})).status,400);
         const ctx=await setup(),prepared=await recordedTool(ctx,"prepare_text_generation",{nodes:[textJob(ctx)]}),target=prepared.nodes.find((node:any)=>node.type==="text");
-        const flags={...text.model_capabilities,"agent-model":{agentEnabled:true,imageInput:true},"writer-model":{agentEnabled:false,imageInput:false}};
+        for(const profile of [{maxContextTokens:100000},{maxContextTokens:512000,recommendedContextTokens:600000},{maxOutputTokens:0}]){
+            const result=await api.call(admin,"PUT","/admin/channels/text",{...payload(text),model_capabilities:{"agent-model":{agentEnabled:true,imageInput:true,...profile}}});
+            assert.equal(result.status,400);
+        }
+        const flags={...text.model_capabilities,"agent-model":{agentEnabled:true,imageInput:true,maxContextTokens:512000,recommendedContextTokens:276000},"writer-model":{agentEnabled:false,imageInput:false}};
         assert.equal((await api.call(admin,"PUT","/admin/channels/text",{...payload(text),model_capabilities:flags})).status,200);
         const current=await readAgentConfig();assert.equal(current.verifiedModels.some(model=>model.model==="writer-model"),false);assert.equal(current.verifiedModels.find(model=>model.model==="agent-model")?.imageInput,true);
-        const newer=await setup();assert.equal((await record(newer.id)).model_config.imageInput,true);assert.equal((await record(ctx.id)).model_config.imageInput,false);
+        const newer=await setup();assert.equal((await record(newer.id)).model_config.limits.contextTokens,212000);
+        assert.equal((await record(newer.id)).model_config.imageInput,true);assert.equal((await record(ctx.id)).model_config.imageInput,false);
         await assert.rejects(()=>recordedTool(ctx,"submit_generation",{nodeIds:[target.id]}),{code:"AGENT_MODEL_UNAVAILABLE"});assert.equal((await db.query("SELECT count(*) FROM generation_tasks WHERE user_id=$1",[ctx.user])).rows[0].count,"0");
         await cancelRun(ctx.user,ctx.id);await cancelRun(newer.user,newer.id);
     }finally{for(const row of channels)await db.query("UPDATE channels SET model_capabilities=$2 WHERE id=$1",[row.id,JSON.stringify(row.model_capabilities)]);await api.close();}
@@ -1849,14 +1854,14 @@ test("model context preferences use the configured range and remain scoped to on
     const ctx=await setup();
     await cancelRun(ctx.user,ctx.id);
     const limits=await readAgentConfig();
-    const range={minimum:limits.recentContextTokens+2*limits.summaryTokens+1,maximum:limits.contextTokens+limits.summaryTokens};
+    const range={minimum:limits.recentContextTokens+limits.summaryTokens+limits.reserveTokens+1,maximum:limits.contextTokens+limits.reserveTokens};
     const input={...ctx.input,submissionId:randomUUID(),contextWindow:range.minimum,confirmCompression:true,effort:"low"};
     for(const contextWindow of [range.minimum-1,range.maximum+1]){
         await assert.rejects(acceptRun(ctx.user,ctx.thread,{...input,contextWindow}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
     }
     const run=await acceptRun(ctx.user,ctx.thread,input);
     const saved=await record(run.id);
-    assert.equal(saved.model_config.limits.contextTokens,range.minimum-limits.summaryTokens);
+    assert.equal(saved.model_config.limits.contextTokens,range.minimum-limits.reserveTokens);
     assert.equal(saved.input.effort,"low");
     assert.equal(saved.input.confirmCompression,true);
     assert.equal((await readAgentConfig()).contextTokens,limits.contextTokens);
@@ -1864,4 +1869,100 @@ test("model context preferences use the configured range and remain scoped to on
     assert.equal((await record(run.id)).status,"completed");
     const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID()});
     assert.equal((await record(next.id)).model_config.limits.contextTokens,limits.contextTokens);
+});
+
+test("Pi retention mismatch pauses before billing and an explicit one-time smaller tail recovers",async()=>{
+    const ctx=await setup(),before=fixture.requests.length;
+    await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"旧轮"+i+"x".repeat(30000)},{role:"assistant",content:"已记录"}]).flat());
+    const last=(await nativeEntries(ctx.thread)).at(-1);
+    last.message.usage={input:649000,output:4,totalTokens:649004,cacheRead:0,cacheWrite:0};
+    await db.query("UPDATE agent_pi_entries SET body=$2 WHERE thread_id=$1 AND entry_id=$3",[ctx.thread,JSON.stringify(last),last.id]);
+    const original=await nativeEntries(ctx.thread);
+    await executeAgentRun(ctx.id);
+    const paused=await record(ctx.id);
+    assert.equal(paused.wait.type,"retention_limit");assert.equal(fixture.requests.length,before);
+    const reply={waitVersion:paused.wait_version,action:"retry_compaction"};
+    await assert.rejects(inputRun(ctx.user,ctx.id,{...reply,keepRecentTokens:64000}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
+    await inputRun(ctx.user,ctx.id,{...reply,keepRecentTokens:10000});
+    responses.push(modelText("早期讨论摘要"),modelText("继续处理"));
+    await executeAgentRun(ctx.id);
+    const run=await record(ctx.id);
+    assert.equal(run.status,"completed");assert.equal(run.pi_keep_recent,null);
+    assert.equal(run.model_config.limits.recentContextTokens,64000);
+    assert.deepEqual((await nativeEntries(ctx.thread)).slice(0,original.length),original);
+    assert.equal(fixture.requests.length,before+2);
+    assert.equal(fixture.requests[before].max_output_tokens,16000);
+    assert.equal(Number((await db.query("SELECT compact_before FROM agent_steps WHERE run_id=$1 AND kind='compaction'",[ctx.id])).rows[0].compact_before),649004);
+});
+test("fresh input crossing the Pi threshold pauses before provider dispatch",async()=>{
+    const ctx=await setup(),before=fixture.requests.length;
+    await cancelRun(ctx.user,ctx.id);
+    const run=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),confirmCompression:true,goal:"x".repeat(80000)});
+    await db.query("UPDATE agent_runs SET model_config=jsonb_set(model_config,'{limits,contextTokens}','10000') WHERE id=$1",[run.id]);
+    await executeAgentRun(run.id);
+    const paused=await record(run.id);
+    assert.equal(paused.wait?.type,"confirm_compression");assert.equal(paused.decision_count,0);
+    assert.equal(fixture.requests.length,before);
+    assert.equal((await nativeEntries(ctx.thread)).filter(e=>e.type==="custom_message" && JSON.stringify(e.content).includes("x".repeat(80000))).length,0);
+    assert.equal((await db.query("SELECT 1 FROM agent_pi_inputs WHERE turn_id=$1 AND NOT delivered AND content LIKE $2",[run.id,"%"+ "x".repeat(80000)+"%"])).rowCount,1);
+    await cancelRun(ctx.user,run.id);
+});
+test("model context maximum, recommended window and output cap stay separate from summary and reserve",async()=>{
+    const ctx=await setup();await cancelRun(ctx.user,ctx.id);
+    const old=(await db.query("SELECT id,model_capabilities FROM channels WHERE capability='text'")).rows[0];
+    try{
+        const profile={...old.model_capabilities["agent-model"],maxContextTokens:1048576,recommendedContextTokens:512000,maxOutputTokens:32000};
+        await db.query("UPDATE channels SET model_capabilities=jsonb_set(model_capabilities,'{agent-model}',$2) WHERE id=$1",[old.id,profile]);
+        await assert.rejects(acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),contextWindow:1048577}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
+        for(const contextWindow of [undefined,276000,1048576]){
+            const run=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),contextWindow});
+            const {limits}=(await record(run.id)).model_config;
+            assert.equal(limits.contextTokens,(contextWindow??512000)-64000);
+            assert.equal(limits.summaryTokens,16000);
+            responses.push(modelText("完成"));await executeAgentRun(run.id);
+            assert.equal(fixture.requests.at(-1).max_output_tokens,32000);
+        }
+    }finally{await db.query("UPDATE channels SET model_capabilities=$2 WHERE id=$1",[old.id,old.model_capabilities]);}
+});
+
+test("tool result crossing the compression threshold is saved before another request",async()=>{
+    const ctx=await setup(),before=fixture.requests.length;
+    await db.query("UPDATE agent_runs SET input=input||$2::jsonb WHERE id=$1",[ctx.id,{confirmCompression:true}]);
+    const tool=modelTool("read_nodes",{nodeIds:[ctx.source]});
+    tool.usage={input_tokens:447986,output_tokens:13,total_tokens:447999};
+    responses.push(tool);
+    await executeAgentRun(ctx.id);
+    const paused=await record(ctx.id);
+    assert.equal(paused.wait?.type,"confirm_compression");
+    assert.equal(fixture.requests.length,before+1);
+    assert.equal((await nativeEntries(ctx.thread)).filter(e=>e.message?.role==="toolResult").length,1);
+    await cancelRun(ctx.user,ctx.id);
+});
+
+test("automatic preflight compacts a newly delivered prompt once and resumes with the original input",async()=>{
+    const ctx=await setup();
+    await seedNativeHistory(ctx,Array.from({length:6},(_,i)=>[{role:"user",content:"old "+i+"x".repeat(4000)},{role:"assistant",content:"已记录"}]).flat());
+    await db.query("UPDATE agent_runs SET model_config=jsonb_set(model_config,'{limits}',model_config->'limits'||$2::jsonb) WHERE id=$1",[ctx.id,{contextTokens:10000,recentContextTokens:3000,summaryTokens:1000,reserveTokens:2000}]);
+    await db.query("INSERT INTO agent_pi_inputs(id,thread_id,turn_id,content) VALUES($1,$2,$3,$4)",[randomUUID(),ctx.thread,ctx.id,JSON.stringify({role:"user",text:"new_prompt_once"+"z".repeat(26000)})]);
+    const before=fixture.requests.length;
+    responses.push(modelText("旧历史摘要"),modelText("完成"));
+    await executeAgentRun(ctx.id);
+    assert.equal((await record(ctx.id)).status,"completed");
+    assert.ok(!JSON.stringify(fixture.requests[before].input).includes("new_prompt_once"));
+    assert.equal(JSON.stringify(fixture.requests.at(-1).input).split("new_prompt_once").length,2);
+    assert.equal(fixture.requests.length,before+2);
+});
+
+test("an oversized pending prompt cannot spill into a subsequent turn",async()=>{
+    const ctx=await setup(),before=fixture.requests.length;
+    await cancelRun(ctx.user,ctx.id);
+    const run=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"oversized_marker"+"x".repeat(80000)});
+    await db.query("UPDATE agent_runs SET model_config=jsonb_set(model_config,'{limits}',model_config->'limits'||$2::jsonb) WHERE id=$1",[run.id,{contextTokens:10000,recentContextTokens:3000,summaryTokens:1000,reserveTokens:2000}]);
+    await executeAgentRun(run.id);
+    assert.equal((await record(run.id)).status,"failed");assert.equal(fixture.requests.length,before);
+    const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"small_marker"});
+    responses.push(modelText("完成"));await executeAgentRun(next.id);
+    assert.equal((await record(next.id)).status,"completed");
+    const sent=JSON.stringify(fixture.requests.at(-1).input);
+    assert.ok(sent.includes("small_marker"));assert.ok(!sent.includes("oversized_marker"));
 });
