@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Compass, Focus, HelpCircle } from "lucide-react";
+import { Compass, Focus, HelpCircle, Maximize, Scan } from "lucide-react";
 import { useState } from "react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -9,13 +9,15 @@ import { useThemeStore } from "@/stores/use-theme-store";
 
 type CanvasZoomControlsProps = {
     scale: number;
+    hasSelection: boolean;
+    onFit: (selection: boolean) => void;
     onScaleChange: (scale: number) => void;
     onReset: () => void;
     isMiniMapOpen: boolean;
     onToggleMiniMap: () => void;
 };
 
-export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap }: CanvasZoomControlsProps) {
+export function CanvasZoomControls({ hasSelection, onFit, scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap }: CanvasZoomControlsProps) {
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const { t } = useTranslation();
     const colorTheme = useThemeStore((state) => state.theme);
@@ -36,6 +38,12 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                         aria-label={isMiniMapOpen ? t("canvas.miniMapClose") : t("canvas.miniMapOpen")}
                     />
                 </Tooltip>
+                <Tooltip title="适应全部节点 · Shift + 1">
+                    <button type="button" className="grid size-8 place-items-center rounded hover:bg-black/5 dark:hover:bg-white/10" onClick={() => onFit(false)} aria-label="适应全部节点"><Maximize size={16}/></button>
+                </Tooltip>
+                {hasSelection && <Tooltip title="聚焦选区 · Shift + 2">
+                    <button type="button" className="grid size-8 place-items-center rounded hover:bg-black/5 dark:hover:bg-white/10" onClick={() => onFit(true)} aria-label="聚焦选区"><Scan size={16}/></button>
+                </Tooltip>}
                 <Tooltip title={t("canvas.resetView")}>
                     <Button type="text" className="!h-8 !w-8 !min-w-8 !p-0" style={{ color: theme.toolbar.item }} icon={<Focus className="size-4" />} onClick={onReset} aria-label={t("canvas.resetView")} />
                 </Tooltip>
@@ -65,6 +73,8 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                     <Shortcut label={t("canvas.shortcut.wheel")} value={t("canvas.shortcut.zoom")} />
                     <Shortcut label={t("canvas.shortcut.drag")} value={t("canvas.shortcut.boxSelect")} />
                     <Shortcut label={`Shift / Cmd + ${t("canvas.shortcut.click")}`} value={t("canvas.shortcut.addSelection")} />
+                    <Shortcut label="Shift + 1 / 2" value="适应全部节点 / 聚焦选区" />
+                    <Shortcut label="Ctrl / Cmd + D" value="复制选区" />
                     <Shortcut label="Ctrl / Cmd + C / V" value={t("canvas.shortcut.copyPasteNodes")} />
                     <Shortcut label="Ctrl / Cmd + G" value={t("canvas.shortcut.group")} />
                     <Shortcut label="Ctrl / Cmd + Shift + G" value={t("canvas.shortcut.ungroup")} />

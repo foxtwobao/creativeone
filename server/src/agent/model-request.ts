@@ -85,7 +85,10 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
         if(!step)throw new HttpError(409,"AGENT_BUDGET_PAUSED");
         let raw:any,transportError:unknown,responseMessage:AssistantMessage|undefined,text="",receivedEvent=false,emptyResponse=false;
         try{
-            const response=stream(model,context,{...options,apiKey:key.key,signal,maxRetries:0,identity:{attribution:null},
+            let firstOutput:number|undefined,finished:number|undefined;
+            const effort=kind==="decision"?run.input.effort:undefined;
+            const response=stream(effort?{...model,reasoning:true}:model,context,{...options,
+                ...(effort?{reasoningEffort:effort,reasoningSummary:"auto" as const}:{}),apiKey:key.key,signal,maxRetries:0,identity:{attribution:null},
                 maxTokens:kind==="compaction"?run.model_config.limits.summaryTokens:run.model_config.limits.outputTokens,
                 fetch:async(url,options)=>{
                     try{
@@ -103,6 +106,9 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
                 onProviderStreamEvent:async(event:any)=>{
                     await options?.onProviderStreamEvent?.(event,model);
                     if(event.type?.startsWith("response."))receivedEvent=true;
+                    if(event.delta && ["response.output_text.delta","response.reasoning_summary_text.delta","response.function_call_arguments.delta"].includes(event.type))
+                        firstOutput??=performance.now();
+                    if(event.type==="response.completed")finished=performance.now();
                     if(["response.completed","response.incomplete","response.failed"].includes(event.type))raw=event.response;
                 },
             });
@@ -131,9 +137,13 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
             const code=message.stopReason==="length"?"AGENT_MODEL_OUTPUT_LIMIT":"AGENT_INVALID_MODEL_RESPONSE";
             await transaction(async client=>{
                 run=await lockRun(client,run.id,run.user_id,token);
-                await client.query("UPDATE agent_steps SET status='decided',decision=$3,usage=$4 WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({native:message,calls,text,valid,raw,finishReason:message.stopReason==="toolUse"?"tool-calls":message.stopReason,errorCode:valid?undefined:code}),JSON.stringify(message.usage)]);
+                await client.query("UPDATE agent_steps SET status='decided',decision=$3,usage=$4,responded_at=clock_timestamp() WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({native:message,calls,text,valid,raw,finishReason:message.stopReason==="toolUse"?"tool-calls":message.stopReason,errorCode:valid?undefined:code}),JSON.stringify(message.usage)]);
                 await client.query("UPDATE agent_runs SET token_count=token_count+$2,pi_context_recovered=CASE WHEN $3='decision' THEN false ELSE pi_context_recovered END WHERE id=$1",[run.id,message.usage.totalTokens||0,kind]);
-                if(kind==="decision")await item(client,run,"assistant",text,{step,tools:calls.map(call=>({name:call.toolName,callId:call.toolCallId})),usage:message.usage},itemId);
+                // 仅展示 Responses 明确返回的公开摘要，原始推理和加密内容不进入页面。
+                const summary=raw.output?.flatMap((part:any)=>part.type==="reasoning"&&Array.isArray(part.summary)
+                    ? part.summary.filter((s:any)=>s.type==="summary_text"&&typeof s.text==="string").map((s:any)=>s.text):[]).join("\n");
+                const outputMs=firstOutput!==undefined&&finished!==undefined&&finished>firstOutput?finished-firstOutput:undefined;
+                if(kind==="decision")await item(client,run,"assistant",text,{step,summary:summary||undefined,outputMs,tools:calls.map(call=>({name:call.toolName,callId:call.toolCallId})),usage:message.usage},itemId);
                 if(!valid)await setState(client,run,kind==="compaction"?"waiting_input":"failed",kind==="compaction"?{type:"compaction_failed",question:"摘要未完成，原始历史保留，可明确重试压缩。"}:null,kind==="compaction"?"AGENT_COMPACTION_FAILED":code);
             },owner);
             if(!valid)throw new HttpError(409,code);
@@ -144,9 +154,10 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
             if(kind==="decision"&&!emptyResponse&&known&&responseMessage&&isContextOverflow(responseMessage)){
                 await transaction(async client=>{
                     run=await lockRun(client,run.id,run.user_id,token);
-                    await client.query("UPDATE agent_steps SET status='finished',decision=$3 WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({status:(error as APICallError).statusCode,body:(error as APICallError).responseBody})]);
+                    await client.query("UPDATE agent_steps SET responded_at=clock_timestamp(),status='finished',decision=$3 WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({status:(error as APICallError).statusCode,body:(error as APICallError).responseBody})]);
                     const recovered=(await client.query("SELECT pi_context_recovered FROM agent_runs WHERE id=$1",[run.id])).rows[0].pi_context_recovered;
                     if(recovered)await setState(client,run,"waiting_input",{type:"context_limit",question:"历史压缩后上游仍拒绝上下文，完整历史保留，请缩小输入。"},"AGENT_CONTEXT_LIMIT");
+                    else if(run.input.confirmCompression)await setState(client,run,"waiting_input",{type:"confirm_compression",question:"模型报告上下文超限。压缩并继续可能产生费用，也可结束本轮。"});
                     else{await client.query("UPDATE agent_runs SET pi_needs_compaction=true WHERE id=$1",[run.id]);await setState(client,run,"queued");}
                 },owner);throw error;
             }
@@ -154,7 +165,7 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
             const wait=agentRetryDelay(error,2000*2**(attempt-1));retryAt=Date.now()+wait;
             await transaction(async client=>{
                 run=await lockRun(client,run.id,run.user_id,token);
-                await client.query("UPDATE agent_steps SET status=$3,decision=$4,request=jsonb_set(request,'{retry}',$5),usage=COALESCE($6::jsonb,usage) WHERE run_id=$1 AND step=$2",[run.id,step,retry||known?"finished":"unknown",JSON.stringify({...(emptyResponse?{native:responseMessage,calls:[],text,valid:false,finishReason:"stop",errorCode:"AGENT_MODEL_EMPTY_RESPONSE"}:{}),raw,error:error instanceof Error?error.name:"Error",message:error instanceof Error?error.message:"Unknown",status:known?(error as APICallError).statusCode:undefined,body:known?(error as APICallError).responseBody:undefined}),JSON.stringify({attempt,deadline,retryAt,pending:retry,known}),emptyResponse?JSON.stringify(responseMessage!.usage):null]);
+                await client.query("UPDATE agent_steps SET responded_at=clock_timestamp(),status=$3,decision=$4,request=jsonb_set(request,'{retry}',$5),usage=COALESCE($6::jsonb,usage) WHERE run_id=$1 AND step=$2",[run.id,step,retry||known?"finished":"unknown",JSON.stringify({...(emptyResponse?{native:responseMessage,calls:[],text,valid:false,finishReason:"stop",errorCode:"AGENT_MODEL_EMPTY_RESPONSE"}:{}),raw,error:error instanceof Error?error.name:"Error",message:error instanceof Error?error.message:"Unknown",status:known?(error as APICallError).statusCode:undefined,body:known?(error as APICallError).responseBody:undefined}),JSON.stringify({attempt,deadline,retryAt,pending:retry,known}),emptyResponse?JSON.stringify(responseMessage!.usage):null]);
                 if(emptyResponse)await client.query("UPDATE agent_runs SET token_count=token_count+$2 WHERE id=$1",[run.id,responseMessage!.usage.totalTokens||0]);
                 if(retry){await item(client,run,"system",`${emptyResponse?"模型未返回正文或工具调用":"文本推理暂时失败"}，等待后自动重试 ${attempt}/${run.model_config.limits.modelRetries}；计入调用预算，失败尝试也可能计费。`,{kind:"model_retry"});}
                 else await setState(client,run,known?"failed":"unknown",known?null:{type:"unknown_model",question:"模型结果未知，可能已计费；不会自动重发，请结束后明确发起新尝试。"},signal.aborted?"AGENT_MODEL_RETRY_TIMEOUT":attempt>1&&retryableAgentError(error)?"AGENT_MODEL_RETRIES_EXHAUSTED":emptyResponse?"AGENT_MODEL_EMPTY_RESPONSE":known?"AGENT_MODEL_REJECTED":"AGENT_MODEL_UNKNOWN");

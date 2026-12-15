@@ -4,7 +4,7 @@ import type { CanvasProject } from "./use-canvas-store";
 // Locale preferences require a browser API; canvas data never uses this storage.
 const previousStorage = globalThis.localStorage;
 if (!previousStorage) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => undefined } });
-const { flushCanvasPersistence, useCanvasStore } = await import("./use-canvas-store");
+const { flushCanvasPersistence, saveCanvasCopy, useCanvasStore } = await import("./use-canvas-store");
 const { useCloudStore } = await import("../use-cloud-store");
 
 const originalFetch = globalThis.fetch;
@@ -190,4 +190,30 @@ test("a lost viewport response can recover through refresh after Agent content c
     await useCanvasStore.getState().refreshProject(saved.id);
     expect(writes).toBe(2);expect(useCanvasStore.getState().nodes).toHaveLength(3);
     expect(useCanvasStore.getState().pendingCount).toBe(0);expect(useCloudStore.getState().errors[`projects/${saved.id}`]).toBeUndefined();
+});
+
+test("保存冲突后另存失败保留修改，成功后清除原队列且不重发原命令",async()=>{
+    const source=project("conflict-copy");
+    const store=useCanvasStore.getState();
+    store.acceptProject(source);
+    store.updateProject(source.id,{title:"本地修改"});
+    let commands=0, attempts=0;
+    handle=async(path,init)=>{
+        if(path.endsWith("/commands")){commands++;return Response.json({code:"PROJECT_REVISION_CONFLICT"},{status:409});}
+        expect(path).toBe("/api/projects");
+        const body=JSON.parse(String(init?.body));
+        expect(body.title).toBe("本地修改 · 副本");
+        expect(body.nodes).toEqual(source.nodes);
+        expect(body.id).toBeUndefined();
+        if(!attempts++)return Response.json({code:"FAILED"},{status:500});
+        return Response.json({project:{...source,...body,id:"saved-copy"}});
+    };
+    await expect(flushCanvasPersistence()).rejects.toThrow();
+    await expect(saveCanvasCopy(source.id)).rejects.toThrow();
+    expect(store.openProject(source.id)?.title).toBe("本地修改");
+    expect(await saveCanvasCopy(source.id)).toBe("saved-copy");
+    await flushCanvasPersistence();
+    expect(commands).toBe(1);
+    expect(useCloudStore.getState().errors["projects/"+source.id]).toBeUndefined();
+    expect(useCanvasStore.getState().pendingCount).toBe(0);
 });

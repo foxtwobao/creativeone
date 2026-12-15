@@ -1,3 +1,4 @@
+import { PANORAMA_NODE } from "../../../../shared/director";
 import { SeedanceReferenceNotice } from "@/components/seedance-reference-notice";
 import { useEffect, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
@@ -55,7 +56,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const config = buildGenerationConfig(globalConfig, node, mode);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
-    const isEditingExistingContent = hasTextContent || hasImageContent;
+    const isEditingExistingContent = hasTextContent || hasImageContent || node.type === PANORAMA_NODE;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [taskOpen, setTaskOpen] = useState(false);
     const [expanded, setExpanded] = useState(false);
@@ -108,14 +109,14 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
             />
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Tooltip title={t("canvas.promptPanel.expandEditor")}>
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
                     </Tooltip>
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, canvasImageModelPatch(config, model))} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { ...canvasImageModelPatch(config, model), ...(node.type === PANORAMA_NODE ? { size: undefined } : {}) })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasImageSettingsPopover referenceImageCount={referenceImageCount}
                                 config={config}
                                 placement="topLeft"
@@ -163,6 +164,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     </span>
                 </Button>
             </div>
+            {node.type === PANORAMA_NODE && <p className="mt-2 text-xs" style={{ color: theme.node.muted }}>全景建议使用 2:1。请核对所选模型支持的画幅，生成结果将显示在本节点。</p>}
             {mode === "audio" ? <div className="mt-3 border-t pt-3" style={{ borderColor: theme.toolbar.border }}><AudioPriceHint model={config.model} type={modelAudioTypeOf(config, config.model)} />{node.metadata?.generationTaskId ? <Button type="text" size="small" onClick={() => setTaskOpen(true)}>查看任务全部版本</Button> : null}<AudioTaskDrawer taskId={taskOpen ? node.metadata?.generationTaskId : undefined} onClose={() => setTaskOpen(false)} /></div> : null}
             {videoSettings?.profile.family === "seedance_public" ? <SeedanceReferenceNotice profile={videoSettings.profile} /> : null}
             {videoSettings?.veo ? <div className="mt-3"><VeoReferenceNotice profile={videoSettings.profile} />{videoSettings.error ? <p role="alert" className="mt-1 text-xs">{videoSettings.error}</p> : null}</div> : null}

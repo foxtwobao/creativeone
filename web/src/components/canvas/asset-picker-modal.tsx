@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { App, Empty, Input, Modal, Pagination, Tag } from "antd";
-import { Search } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { cloudSession } from "@/services/api/cloud";
+import { fetchWorkFolders, fetchWorks } from "@/services/api/tasks";
+import { generationPrompt } from "../../../../shared/generation-request";
+import { taskMedia, workKinds, type Work } from "../../../../shared/works";
+import { imagePreviewUrl } from "@/services/image-storage";
+import { ArrowLeft, Folder, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
 import { getImagePreviewRevision, subscribeImagePreviews } from "@/services/image-storage";
 import { assetCoverUrl, useAssetStore, type Asset } from "@/stores/use-asset-store";
 
-export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "audio"; url: string; title: string; storageKey?: string; mimeType?: string; durationMs?: number; bytes?: number } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
+export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "audio"; url: string; title: string; storageKey?: string; mimeType?: string; durationMs?: number; bytes?: number } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number; durationMs?:number; mimeType?:string };
 
 type Props = {
     open: boolean;
@@ -21,12 +27,85 @@ export function AssetPickerModal({ open, onInsert, onClose, includeAudio = false
     const { t } = useTranslation();
     return (
         <Modal title={t("canvas.assetPicker.title")} open={open} onCancel={onClose} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
-            <MyAssetsTab onInsert={onInsert} includeAudio={includeAudio} />
+            <WorkSource onInsert={onInsert} includeAudio={includeAudio}>
+                <MyAssetsTab onInsert={onInsert} includeAudio={includeAudio} />
+            </WorkSource>
         </Modal>
     );
 }
 
+export function buildInsertPayload(asset: Asset): InsertAssetPayload {
+    if (asset.kind === "audio") return { kind: "audio", title: asset.title, ...asset.data };
+    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
+    if (asset.kind === "video") return { kind: "video", title: asset.title, ...asset.data };
+    return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title };
+}
+
 const PAGE_SIZE = 8;
+
+function workFiles(work:Work):InsertAssetPayload[]{
+    if(work.asset)return [buildInsertPayload(work.asset)];
+    const task=work.task;
+    if(!task)return [];
+    const title=task.title||generationPrompt(task.request||{})||task.model;
+    if(work.kind==="text")return task.result?.text?[{kind:"text",title,content:task.result.text}]:[];
+    return taskMedia(task).map(file=>work.kind==="image"
+        ? {kind:"image",title,dataUrl:file.url,storageKey:file.storageKey}
+        : {kind:work.kind as "video"|"audio",title,...file});
+}
+
+export function WorkSource({onInsert,includeAudio,children}:{onInsert:Props["onInsert"];includeAudio:boolean;children:React.ReactNode}){
+    const [browse,setBrowse]=useState(false);
+    return <div className="flex h-full min-h-0 flex-col">
+        <div className="mx-2 mb-3 flex gap-4 border-b border-border text-sm">
+            {["我的素材","作品文件夹"].map((label,index)=><button key={label} type="button" aria-pressed={browse===!!index}
+                className={cn("border-b-2 py-2",browse===!!index?"border-current font-medium":"border-transparent text-muted-foreground hover:text-foreground")}
+                onClick={()=>setBrowse(!!index)}>{label}</button>)}
+        </div>
+        {browse?<FolderContents includeAudio={includeAudio} onInsert={onInsert}/>:children}
+    </div>;
+}
+
+function FolderContents({onInsert,includeAudio}:Required<Pick<Props,"onInsert"|"includeAudio">>){
+    const user=cloudSession?.user.id;
+    const [folder,setFolder]=useState(""),[page,setPage]=useState(1),[keyword,setKeyword]=useState("");
+    const folders=useQuery({queryKey:["work-folders",user],queryFn:({signal})=>fetchWorkFolders(signal)});
+    const params=new URLSearchParams({view:"works",page:String(page),pageSize:String(PAGE_SIZE),keyword,...folder?{folder}:{}});
+    const works=useQuery({queryKey:["works","picker",user,params.toString()],queryFn:({signal})=>fetchWorks(params,signal)});
+    const open=(id:string)=>{setFolder(id);setPage(1);setKeyword("");};
+    const nodes=folders.data?.folders??[],current=nodes.find(f=>f.id===folder);
+    const children=nodes.filter(f=>(f.parentId??"")===folder);
+    const files=works.data?.works.flatMap(workFiles)??[];
+    const total=works.data?.total??0;
+    return <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-3 text-sm">
+        <div className="flex items-center gap-2">
+            {folder && <button type="button" aria-label="上一级文件夹" onClick={()=>open(current?.parentId??"")}><ArrowLeft size={16}/></button>}
+            <span className="min-w-0 flex-1 truncate font-medium">{current?.title||(folder==="unfiled"?"未分类":"全部作品")}</span>
+            {works.data && <span className="text-xs text-muted-foreground">{total} 项</span>}
+        </div>
+        <Input placeholder="搜索作品" allowClear value={keyword} onChange={e=>{setKeyword(e.target.value);setPage(1);}}/>
+        <div className="grid gap-1 @md:grid-cols-2">
+            {(folder?children:[...children,{title:"未分类",id:"unfiled"}]).map(child=><button type="button" key={child.id}
+                className="flex min-w-0 items-center gap-2 rounded-md p-2 text-left hover:bg-muted" onClick={()=>open(child.id)}>
+                <Folder size={15} className="shrink-0"/><span className="truncate">{child.title}</span>
+            </button>)}
+        </div>
+        {folders.isError||works.isError?<button type="button" onClick={()=>{void folders.refetch();void works.refetch();}}>加载失败，重试</button>:
+            works.isPending?<p>加载中…</p>:!files.length?<p className="text-muted-foreground">暂无作品</p>:null}
+        <div className="grid grid-cols-2 gap-2 @md:grid-cols-4">
+            {files.map((file,index)=>{
+                const url=file.kind==="image"?file.dataUrl:file.kind==="video"?file.url:undefined;
+                return <button key={index} type="button" title={file.title} disabled={!includeAudio && file.kind==="audio"}
+                    onClick={()=>onInsert(file)} className="min-w-0 rounded-lg p-1 text-left hover:bg-muted disabled:opacity-50">
+                    {url?<img loading="lazy" src={imagePreviewUrl(url)} className="aspect-[4/3] w-full rounded-md object-cover" alt={workKinds[file.kind]}/>:
+                        <span className="grid aspect-[4/3] place-items-center rounded-md border border-border text-xs">{workKinds[file.kind]}</span>}
+                    <span className="mt-1 block truncate text-xs">{file.title}</span>
+                </button>;
+            })}
+        </div>
+        <Pagination simple size="small" hideOnSinglePage current={page} total={total} pageSize={PAGE_SIZE} onChange={setPage}/>
+    </div>;
+}
 
 const kindOptions = ["all", "text", "image", "video", "audio"];
 
@@ -80,15 +159,7 @@ function MyAssetsTab({ onInsert, includeAudio }: { onInsert: (payload: InsertAss
         setPage((v) => Math.min(v, maxPage));
     }, [filtered.length]);
 
-    const handleInsert = (asset: Asset) => {
-        if (asset.kind === "text") {
-            onInsert({ kind: "text", content: asset.data.content, title: asset.title });
-        } else if (asset.kind === "audio") {
-            onInsert({ kind: "audio", title: asset.title, ...asset.data });
-        } else {
-            onInsert(asset.kind === "video" ? { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height } : { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title });
-        }
-    };
+    const handleInsert = (asset: Asset) => onInsert(buildInsertPayload(asset));
 
     return (
         <div className="space-y-4">

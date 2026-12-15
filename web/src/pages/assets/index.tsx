@@ -1,3 +1,4 @@
+import { WorkFolders } from "./work-folders";
 import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -12,14 +13,14 @@ import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
-import { assetCoverUrl, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
+import { archiveMedia, assetCoverUrl, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 import { workKinds, type Work, type WorkKind } from "./works";
 import { AudioWorkCard } from "@/pages/audio/audio-work-card";
 import { TaskCard } from "./task-card";
 import { useWorkTasks } from "./use-work-tasks";
 import { removeTaskFromWorks } from "@/services/api/tasks";
-import { uploadAudio } from "@/services/api/audio";
+import { exportSelectedWorks } from "@/services/api/assets";
 import { WorkCanvasModal } from "./work-canvas-modal";
 import { features } from "@/constant/features";
 
@@ -47,7 +48,7 @@ export default function AssetsPage() {
     const imageInputRef = useRef<HTMLInputElement>(null);
     const onPlay = useAudioPlayback();
     const assetInputRef = useRef<HTMLInputElement>(null);
-    const audioInputRef = useRef<HTMLInputElement>(null);
+    const mediaInputRef = useRef<HTMLInputElement>(null);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
@@ -58,7 +59,12 @@ export default function AssetsPage() {
     const setKindFilter = (kind: WorkKind | "all") => setSearchParams((params) => { const next = new URLSearchParams(params); if (kind === "all") next.delete("kind"); else next.set("kind", kind); return next; });
     const taskView = searchParams.get("view") === "tasks";
     const [audioCategory, setAudioCategory] = useState("all");
-    const [uploadingAudio, setUploadingAudio] = useState(false);
+    const [dragging,setDragging]=useState(false);
+    const [exporting,setExporting]=useState(false);
+    const [progress,setProgress]=useState("");
+    const [failures,setFailures]=useState<{file:File;reason:string}[]>([]);
+    const [retryFolder,setRetryFolder]=useState("");
+    const importing=useRef(false);
     const [statusFilter, setStatusFilter] = useState("all");
     const [sourceFilter, setSourceFilter] = useState<Work["source"] | "all">("all");
     const [canvasWork, setCanvasWork] = useState<Work | null>(null);
@@ -75,7 +81,11 @@ export default function AssetsPage() {
     const tags = Form.useWatch("tags", form) || [];
     const content = Form.useWatch("content", form) || "";
 
-    const worksQuery = new URLSearchParams({ page: String(page), pageSize: String(pageSize), view: taskView ? "tasks" : "works", kind: kindFilter, audioCategory: kindFilter === "audio" ? audioCategory : "all", status: statusFilter, source: sourceFilter, keyword }).toString();
+    const [folder,setFolder]=useState("");
+    const [selectedWorks,selectWorks]=useState<Work[]|null>(null);
+    const [sort,setSort]=useState("newest");
+    useEffect(()=>selectWorks(null),[taskView,kindFilter,audioCategory,sourceFilter,keyword,folder]);
+    const worksQuery = new URLSearchParams({ sort:taskView?"newest":sort, ...(!taskView&&folder?{folder}:{}), page: String(page), pageSize: String(pageSize), view: taskView ? "tasks" : "works", kind: kindFilter, audioCategory: kindFilter === "audio" ? audioCategory : "all", status: statusFilter, source: sourceFilter, keyword }).toString();
     const { works: visibleAssets, total: totalWorks, activeTasks, error: taskError, loading: tasksLoading, load: loadTasks } = useWorkTasks(worksQuery);
     const processingCount = activeTasks.length;
     useEffect(() => { if (!tasksLoading && !taskError) setPage((value) => Math.min(value, Math.max(1, Math.ceil(totalWorks/pageSize)))); }, [totalWorks, pageSize, tasksLoading, taskError]);
@@ -94,17 +104,36 @@ export default function AssetsPage() {
         } catch (error) { message.error(error instanceof Error ? error.message : "作品刷新失败"); }
     };
 
-    const uploadAudioAsset = async (file?: File) => {
-        if (!file || uploadingAudio) return;
-        setUploadingAudio(true);
+    const importMedia=async(files:File[],target=folder)=>{
+        if(!files.length || importing.current)return;
+        importing.current=true;
+        setRetryFolder(target);
+        setFailures([]);
+        const failed:{file:File;reason:string}[]=[];
+        let reused=0;
         try {
-            const saved = await uploadAudio(file);
-            await addAsset({ kind: "audio", title: file.name.replace(/\.[^.]+$/, ""), coverUrl: "", tags: [], source: "上传音频", data: { ...saved, width: 0, height: 0 } });
-            setPage(1); setAudioCategory("all"); setSourceFilter("all"); setKeyword("");
-            message.success("音频已上传");
-            await queryClient.invalidateQueries({ queryKey: ["works"] });
-        } catch (error) { message.error(error instanceof Error ? error.message : "上传失败"); }
-        finally { setUploadingAudio(false); }
+            for(const [i,file] of files.entries()){
+                setProgress(`正在导入 ${i+1}/${files.length} · ${file.name}`);
+                try {
+                    if(!/^(image|video|audio)\//.test(file.type))throw new Error("仅支持图片、视频和音频");
+                    if((await archiveMedia(file,"导入",file.name,target)).reused)reused++;
+                } catch(error){failed.push({file,reason:error instanceof Error?error.message:"上传失败"});}
+            }
+            setFailures(failed);
+            const added=files.length-failed.length-reused;
+            if(added || reused){
+                message.info(`已导入 ${added} 项`+(reused?`，${reused} 项已存在，保留原位置`:""));
+                setPage(1);setSourceFilter("all");setAudioCategory("all");setKeyword("");setKindFilter("all");
+                await queryClient.invalidateQueries({queryKey:["works"]});
+            }
+        } finally {importing.current=false;setProgress("");}
+    };
+    const exportSelection=async()=>{
+        if(!selectedWorks?.length || exporting)return;
+        setExporting(true);
+        try { saveAs(await exportSelectedWorks(selectedWorks.map(w=>w.id)),"CreativeONE 作品.zip"); }
+        catch(error){message.error(error instanceof Error?error.message:"导出失败，请重试");}
+        finally {setExporting(false);}
     };
 
     const openEdit = (asset: Asset) => {
@@ -216,6 +245,28 @@ export default function AssetsPage() {
         }
     };
 
+    const removeSelection = (works: Work[]) => modal.confirm({
+        title: `从我的作品移除 ${works.length} 项？`,
+        content: "同时移除选中作品的关联收藏。生成历史和画布中已使用的文件会保留。此操作无法撤销。",
+        okText: "移除", okType: "danger", cancelText: "取消",
+        onOk: async () => {
+            let done=0;
+            try {
+                for(const work of works){
+                    for(const asset of work.assets)await removeAsset(asset.id);
+                    if(work.task)await removeTaskFromWorks(work.task.id);
+                    done++;
+                }
+                message.success(`已移除 ${done} 项作品`);
+            } catch (error) {
+                message.error(`已移除 ${done} 项，操作中断。请刷新核对剩余作品及收藏。${error instanceof Error ? error.message : ""}`);
+            } finally {
+                selectWorks(null);
+                await queryClient.invalidateQueries({queryKey:["works"]});
+            }
+        },
+    });
+
     const removeWork = (work: Work) => modal.confirm({
         title: taskView ? "移除此任务记录？" : "从我的作品移除？",
         content: "将移除此作品及关联的素材收藏。生成记录、历史记录和画布中已使用的文件会保留。",
@@ -238,7 +289,11 @@ export default function AssetsPage() {
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
-            <main className="min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-6">
+            <main className="relative min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-6"
+                onDragOver={e=>{if(!taskView && e.dataTransfer.types.includes("Files")){e.preventDefault();setDragging(!importing.current);}}}
+                onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);}}
+                onDrop={e=>{if(taskView)return;e.preventDefault();setDragging(false);void importMedia(Array.from(e.dataTransfer.files));}}>
+                {dragging && <div className="pointer-events-none fixed inset-4 z-50 grid place-items-center rounded-2xl border-2 border-dashed border-foreground/40 bg-background/90 text-lg font-medium">松开导入当前文件夹</div>}
                 <div className="pb-8">
                     <div className="mx-auto max-w-5xl text-center">
                         <h1 className="text-4xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">我的作品</h1>
@@ -290,7 +345,7 @@ export default function AssetsPage() {
                             </div>
                             <div className="flex flex-wrap items-center gap-4">
                                 <Button type="text" loading={tasksLoading} onClick={() => void refreshWorks()}>刷新</Button>
-                                {!taskView && kindFilter === "audio" ? <Button type="text" icon={<Upload size={15} />} loading={uploadingAudio} onClick={() => audioInputRef.current?.click()}>上传音频</Button> : null}
+                                {!taskView && <Button icon={<Upload size={15}/>} loading={!!progress} onClick={()=>mediaInputRef.current?.click()}>批量导入</Button>}
                                 <button
                                     hidden={taskView}
                                     type="button"
@@ -305,7 +360,7 @@ export default function AssetsPage() {
                                     className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
                                     onClick={() => assetInputRef.current?.click()}
                                 >
-                                    {t("assets.import")}
+                                    导入素材包
                                 </button>
                                 <button
                                     hidden={taskView}
@@ -326,13 +381,38 @@ export default function AssetsPage() {
                 </div>
 
                 <div className="mx-auto flex max-w-7xl flex-col gap-5">
+                    {!taskView && <div className="my-3 text-xs text-muted-foreground" role="status">
+                        <p className="truncate">{progress || "可拖入图片、视频和音频，重复文件保留原位置。"}</p>
+                        {!!failures.length && <div className="mt-2 rounded-xl border border-border px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-3">
+                                <strong className="text-destructive">{failures.length} 项导入失败</strong>
+                                <Button size="small" onClick={()=>void importMedia(failures.map(f=>f.file),retryFolder)}>重试失败项</Button>
+                                <Button size="small" type="text" onClick={()=>setFailures([])}>关闭</Button>
+                            </div>
+                            <ul className="mt-1 max-h-36 overflow-auto break-all">{failures.map(({file,reason},i)=><li key={i}>{file.name} · {reason}</li>)}</ul>
+                        </div>}
+                    </div>}
+                    {!taskView && <WorkFolders folder={folder} open={id=>{setFolder(id);setPage(1);selectWorks(null);}} selected={selectedWorks?.map(work=>work.id)??null} select={value=>selectWorks(value===null?null:[])}
+                        sort={sort} setSort={value=>{setSort(value);setPage(1);}}/>}
+                    {!taskView && selectedWorks && <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Button disabled={tasksLoading||!visibleAssets.length} onClick={()=>selectWorks([...new Map([...selectedWorks,...visibleAssets].map(w=>[w.id,w])).values()])}>全选本页</Button>
+                        <Button disabled={!selectedWorks.length} onClick={()=>selectWorks([])}>清空选择</Button>
+                        <Button loading={exporting} disabled={!selectedWorks.length||tasksLoading} icon={<Download size={14}/>} onClick={()=>void exportSelection()}>导出所选 ZIP</Button>
+                        <Button danger disabled={!selectedWorks.length||tasksLoading} onClick={()=>removeSelection(selectedWorks)}>移除所选（{selectedWorks.length}）</Button>
+                    </div>}
                     {taskError ? <Alert type="warning" title="生成任务暂时无法更新" description={taskError} /> : null}
                     <div className={taskView ? "flex flex-col gap-3" : "grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"} onPlayCapture={onPlay}>
-                        {visibleAssets.map((work) => work.kind === "audio" ? <AudioWorkCard key={work.id} work={work} onRefresh={loadTasks} onCanvas={setCanvasWork} /> : work.task ? (
+                        {visibleAssets.map((work) => {
+                            const card=work.kind === "audio" ? <AudioWorkCard key={work.id} work={work} onRefresh={loadTasks} onCanvas={setCanvasWork} /> : work.task ? (
                             <TaskCard key={`${taskView}:${work.id}`} compact={taskView} work={work} onRefresh={loadTasks} onRemove={() => removeWork(work)} onEdit={openEdit} onCanvas={() => setCanvasWork(work)} />
                         ) : work.asset ? (
                             <AssetCard key={work.id} asset={work.asset} onOpen={() => setPreviewAsset(work.asset!)} onEdit={() => openEdit(work.asset!)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(work.asset!)} onCanvas={() => setCanvasWork(work)} />
-                        ) : null)}
+                        ) : null;
+                            if(taskView||!selectedWorks)return card;
+                            return <div key={work.id} className="min-w-0 space-y-2"><label className="inline-flex cursor-pointer items-center gap-2 text-sm">
+                                <input type="checkbox" disabled={tasksLoading} checked={selectedWorks.some(item=>item.id===work.id)} onChange={e=>selectWorks(e.target.checked?[...selectedWorks,work]:selectedWorks.filter(item=>item.id!==work.id))}/>选择作品
+                            </label>{card}</div>;
+                        })}
                     </div>
 
                     {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tasksLoading ? "正在加载…" : taskView ? "暂无符合条件的任务" : "暂无符合条件的作品"} className="py-20" /> : null}
@@ -463,7 +543,7 @@ export default function AssetsPage() {
             <AssetDrawer asset={previewAsset} onClose={() => setPreviewAsset(null)} onCopy={copyAssetText} onDownload={downloadImage} />
 
             <input ref={assetInputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importAssetZip(event.target.files?.[0])} />
-            <input ref={audioInputRef} type="file" accept="audio/*,.m4a" className="hidden" onChange={(event) => { void uploadAudioAsset(event.target.files?.[0]); event.target.value = ""; }} />
+            <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*,audio/*,.m4a" className="hidden" onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value="";void importMedia(files);}}/>
 
             <Modal title={t("assets.deleteTitle")} open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={() => confirmDelete().catch((error) => message.error(error.message))} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
                 {t("assets.deleteConfirm", { name: deletingAsset?.title })}

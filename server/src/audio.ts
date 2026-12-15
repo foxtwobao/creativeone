@@ -17,9 +17,9 @@ export const audioInputSchema = z.union([
     z.object({ mode: z.enum(["song", "instrumental"]), description: z.string() }).strict(),
 ]);
 export const audioSubmissionSchema = z.object({ model: z.string(), audio_type: z.enum(audioModelTypes), audio_input: audioInputSchema, submission_id: z.uuid().optional(), title: z.string().trim().optional() }).strict();
-export function audioSnapshot(model: string, type: AudioModelType, input: AudioInput) {
+export function audioSnapshot(model: string, type: AudioModelType, input: AudioInput, context = "") {
     audioInputSchema.parse(input);
-    try { return audioRequestSnapshot(model, type, input); }
+    try { return audioRequestSnapshot(model, type, input, context); }
     catch { throw new HttpError(400, "INVALID_AUDIO_INPUT"); }
 }
 export function audioSources(payload: any, type: AudioModelType): string[] {

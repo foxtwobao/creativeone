@@ -1,3 +1,4 @@
+import type { Palette } from "./workbench-palettes";
 import type { ThemeConfig } from "antd";
 import { theme as antdTheme } from "antd";
 
@@ -32,13 +33,16 @@ const neutral = {
     },
 };
 
-export function getAntThemeConfig(dark: boolean): ThemeConfig {
-    const color = dark ? neutral.dark : neutral.light;
+export function getAntThemeConfig(dark: boolean, palette?: Palette): ThemeConfig {
+    const base = dark ? neutral.dark : neutral.light;
+    const color = palette ? { ...base, primary: palette.accent, primaryText: palette.accentText, primaryHover: palette.accent,
+        elevatedBg: palette.panel, itemText: palette.text, itemHoverBg: palette.surface, itemSelectedBg: palette.surface } : base;
 
     return {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "infinite-canvas-dark" : "infinite-canvas-light" },
         token: {
+            ...(palette && { colorBgContainer: palette.panel, colorText: palette.text, colorBorder: palette.border }),
             zIndexPopupBase: 11000, // Keep dialogs and their masks above the ONE widget (10000).
             colorPrimary: color.primary,
             colorInfo: color.primary,

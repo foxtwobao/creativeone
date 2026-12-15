@@ -27,7 +27,7 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
         run=await tx(client=>lockRun(client,id,userId,token));
         return run;
     };
-    const tools=creativePiTools(async call=>execute(await canonicalCall(call.toolCallId),call.input));
+    const tools=creativePiTools(async call=>execute(await canonicalCall(call.toolCallId),call.input),!!initial.model_config.creationSessionId);
     async function canonicalCall(nativeId:string){
         const planned=(await owner.query("SELECT decision FROM agent_steps WHERE run_id=$1 AND decision->'calls' @> $2::jsonb ORDER BY step DESC LIMIT 1",[id,JSON.stringify([{nativeId}])])).rows[0];
         const call=planned?.decision.calls.find((call:any)=>call.nativeId===nativeId);
@@ -65,8 +65,8 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
         }
         const external:{pricing?:unknown;groupId?:string}={};
         const requestSignal=AbortSignal.any([signal,AbortSignal.timeout(run.model_config.limits.requestTimeoutMs)]);
-        if(["get_model_capabilities","submit_generation","workbench_image_generate","workbench_video_generate"].includes(call.toolName))external.pricing=await readModelPricing(id,requestSignal).catch(()=>undefined);
-        if(["submit_generation","workbench_image_generate","workbench_video_generate"].includes(call.toolName)&&run.wait?.approved){
+        if(["get_model_capabilities","submit_generation","workbench_image_generate","workbench_video_generate","workbench_audio_generate"].includes(call.toolName))external.pricing=await readModelPricing(id,requestSignal).catch(()=>undefined);
+        if(["submit_generation","workbench_image_generate","workbench_video_generate","workbench_audio_generate"].includes(call.toolName)&&run.wait?.approved){
             const user=(await owner.query("SELECT * FROM users WHERE id=$1",[userId])).rows[0];
             external.groupId=(await ensureKey(user,id,{signal:requestSignal})).group_id;
         }

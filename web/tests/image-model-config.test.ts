@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 
 test("cloud image types reach model selection and requests without name-based inference", async () => {
     const fetch = globalThis.fetch;
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    if (!storage) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => {} } });
     const window = Object.getOwnPropertyDescriptor(globalThis, "window");
     Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://creativeone.test" } } });
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -33,6 +35,7 @@ test("cloud image types reach model selection and requests without name-based in
         expect(resolveModelRequestConfig(config, "channel::gpt-image-alias").imageProfile?.maxReferences).toBe(5);
     } finally {
         globalThis.fetch = fetch;
+        if (!storage) Reflect.deleteProperty(globalThis, "localStorage");
         if (window) Object.defineProperty(globalThis, "window", window); else Reflect.deleteProperty(globalThis, "window");
     }
 });

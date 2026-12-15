@@ -1,3 +1,5 @@
+import { directorSummary } from "./director.js";
+import { DIRECTOR_NODE, DOCUMENT_NODE, PANORAMA_NODE } from "../../../shared/director.js";
 import { attachModelProfiles } from "../model-profiles.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -23,7 +25,7 @@ export { ToolParameterError } from "./schema.js";
 import { loadSkill, readSkillFile } from "./skill-store.js";
 import { canvasToolSchemas, canvasToolDescriptions, executeCanvasTool } from "./canvas-edit.js";
 import { creativeStateSchema, readCreativeState, saveCreativeState } from "./creative-state.js";
-import { siteToolSchemas, siteToolDescriptions, executeSiteTool } from "./site-tools.js";
+import { creationOnlySchemas, siteToolSchemas, siteToolDescriptions, executeSiteTool } from "./site-tools.js";
 import { digest, sourceHash, setState, getNode, command, saveReceipt, finishStep, item, type Client, type Run } from "./state.js";
 import type { Channel } from "../tokenone.js";
 
@@ -53,7 +55,7 @@ export const toolSchemas = {
     load_skill:z.object({ name:z.string().min(1) }).strict(),
     read_canvas:z.object({}).strict(),
     canvas_export_snapshot:z.object({}).strict(),
-    find_nodes:z.object({ query:optionalToolParam(z.string()), type:optionalToolParam(z.enum(["text","config","image","video","audio","group"])) }).strict(),
+    find_nodes:z.object({ query:optionalToolParam(z.string()), type:optionalToolParam(z.enum(["text","config","image","video","audio","group",DIRECTOR_NODE,PANORAMA_NODE,DOCUMENT_NODE])) }).strict(),
     read_nodes:z.object({ nodeIds:ids }).strict(),
     read_node_images:z.object({ nodeIds:ids }).strict(),
     get_model_capabilities:z.object({}).strict(),
@@ -66,6 +68,10 @@ export const toolSchemas = {
     wait_for_tasks:z.object({ taskIds:z.array(z.uuid()).min(1) }).strict(),
     request_user_input:z.object({questions:z.array(z.object({id:z.string().min(1),question:z.string().min(1),options:optionalToolParam(z.array(z.object({label:z.string().min(1),description:optionalToolParam(z.string())}).strict()))}).strict()).min(1).refine(questions=>new Set(questions.map(question=>question.id)).size===questions.length,"问题 ID 不能重复")}).strict(),
 };
+const creationTools=new Set(["request_user_input","update_plan","get_model_capabilities","prompts_search","assets_list","assets_add",
+    "workbench_image_get_config","workbench_video_get_config","workbench_image_generate","workbench_video_generate","workbench_audio_generate",
+    "read_creation_images","wait_for_tasks","read_task_results","read_agent_state","set_agent_state"]);
+export const toolAllowed=(name:string,creation:boolean)=>creation?creationTools.has(name):!Object.hasOwn(creationOnlySchemas,name);
 const agentStateHint=`phase 必须使用固定阶段标识，不能自造或使用中文名称：${JSON.stringify(agentPhases)}。其他字段传 null 或省略表示保留已保存值；明确清空文字或节点列表时使用空字符串或空数组。创作备忘不授予生成权限，也不代表任务实际完成。`;
 export const descriptions:Record<keyof typeof toolSchemas,string> = {
     ...siteToolDescriptions,
@@ -102,7 +108,7 @@ export async function recordToolArgumentFailure(client:Client,run:Run,step:any,e
         await saveReceipt(client,run,{...call,input:call.input??null},{error:"AGENT_INVALID_TOOL_ARGUMENTS",message:"本次决定未执行，请依据工具 schema 修正；不要重复之前已成功的节点。",details:errors.find(error=>error.callId===call.toolCallId)||{message:errors.length ? "同一决定含无效参数，当前调用也未执行，请重新规划。" : "工具定义已更新，原决定仍未执行；请按当前定义重新规划，不重做已成功内容。"}});
     await finishStep(client,run,step);
 }
-export const agentTools = Object.fromEntries(Object.entries(toolSchemas).map(([name,inputSchema]) => {
+export const agentTools = Object.fromEntries(Object.entries(toolSchemas).filter(([name])=>toolAllowed(name,false)).map(([name,inputSchema]) => {
     return [name,tool({description:descriptions[name as keyof typeof descriptions],inputSchema:strictToolInput(inputSchema),strict:true})];
 }));
 export const publicNode = (node:any, full=false) => ({ id:node.entityId || node.id,type:node.type,title:node.title,...(full ? { position:node.position,width:node.width,height:node.height,groupId:node.metadata?.groupId,status:node.metadata?.status,taskId:node.metadata?.generationTaskId,content:node.metadata?.content,prompt:node.metadata?.prompt,parameters:publicParameters(node),file:node.metadata?.storageKey ? { url:node.metadata.content,storageKey:node.metadata.storageKey,mimeType:node.metadata.mimeType,width:node.metadata.naturalWidth,height:node.metadata.naturalHeight } : undefined } : {}) });
@@ -184,9 +190,9 @@ export async function mediaManifest(client:Client,run:Run,nodeIds:string[]) {
         // Include all actual graph inputs and account file metadata in the grant fingerprint.
         const files=[];
         for (const reference of node.metadata.references || []) files.push(await storedFileInfo(run.user_id,reference,client));
-        nodes.push({ id:node.entityId || node.id,title:node.title,kind:node.type,prompt:node.metadata.prompt,parameters:publicParameters(node),references:node.metadata.references || [],...(taskId?{taskId}:{}),sources:upstream.map((source:any) => publicNode(source)),fingerprint:digest({node,upstream,files,connections:project.connections.filter((edge:any) => edge.toNodeId === node.id)}) });
+        nodes.push({ id:node.entityId || node.id,title:node.title,kind:node.type,prompt:node.metadata.prompt,parameters:publicParameters(node),references:node.metadata.references || [],referenceMedia:files.map(file=>({url:file.url,mimeType:file.mimeType,durationMs:file.durationMs})),...(taskId?{taskId}:{}),sources:upstream.map((source:any) => publicNode(source)),fingerprint:digest({node,upstream,files,connections:project.connections.filter((edge:any) => edge.toNodeId === node.id)}) });
     }
-    return { nodes,hash:digest(nodes) };
+    return { nodes,hash:digest(nodes.map(({referenceMedia,...node})=>node)) };
 }
 export async function taskResults(client:Client,userId:string,taskIds:string[]) {
     const rows=(await client.query("SELECT id,status,result,error FROM generation_tasks WHERE user_id=$1 AND id=ANY($2::uuid[])",[userId,taskIds.map(id => z.uuid().parse(id))])).rows;
@@ -197,14 +203,14 @@ export async function taskResults(client:Client,userId:string,taskIds:string[]) 
     } : null }));
 }
 export async function associatedTasks(client:Client,run:Run) {
-    const receipts=(await client.query("SELECT result FROM agent_tool_receipts WHERE run_id=$1 AND name IN ('submit_generation','workbench_image_generate','workbench_video_generate')",[run.id])).rows;
+    const receipts=(await client.query("SELECT result FROM agent_tool_receipts WHERE run_id=$1 AND name IN ('submit_generation','workbench_image_generate','workbench_video_generate','workbench_audio_generate')",[run.id])).rows;
     return receipts.flatMap(row => row.result.taskIds || []).filter((id:string) => !run.excluded_tasks.includes(id)) as string[];
 }
 
 export async function executeTool(client:Client,run:Run,call:any,external:{ groupId?:string; pricing?:unknown }={}):Promise<any> {
     const currentConfig=await readAgentConfig(client);if(!currentConfig.enabled)throw new HttpError(503,"AGENT_DISABLED");
     const name=call.toolName as keyof typeof toolSchemas;
-    if (!Object.hasOwn(toolSchemas,name)) throw new HttpError(400,"AGENT_INVALID_TOOL");
+    if (!Object.hasOwn(toolSchemas,name) || !toolAllowed(name,!!run.model_config.creationSessionId)) throw new HttpError(400,"AGENT_INVALID_TOOL");
     const input:any=toolSchemas[name].parse(call.input);
     const limits=run.model_config.limits;
     const project=await findCanvasProject(run.user_id,run.project_id,client,true);
@@ -228,7 +234,7 @@ export async function executeTool(client:Client,run:Run,call:any,external:{ grou
     }
     if (name === "create_attachment_nodes" || name === "create_asset_nodes") {
         const assets=name === "create_asset_nodes" ? await readAssets(run.user_id,client) : [];
-        const attachments=name === "create_asset_nodes" ? input.assetIds.map((id:string)=>{const asset=assets.find(asset=>asset.id===id);if(!asset)throw new HttpError(404,"ASSET_NOT_FOUND");return asset.kind === "text" ? {kind:asset.kind,title:asset.title,text:asset.data.content} : {kind:asset.kind,title:asset.title,url:asset.kind === "image" ? asset.data.dataUrl : asset.data.url};}) : run.input.attachments;
+        const attachments=name === "create_asset_nodes" ? input.assetIds.map((id:string)=>{const asset=assets.find(asset=>asset.id===id);if(!asset)throw new HttpError(404,"ASSET_NOT_FOUND");return asset.kind === "text" ? {kind:asset.kind,title:asset.title,text:asset.data.content} : {kind:asset.kind,title:asset.title,url:asset.kind === "image" ? asset.data.dataUrl : asset.data.url};}) : [...(run.input.attachments || []),...(run.model_config.creationFiles || [])];
         if(name === "create_asset_nodes")input.attachmentNumbers=attachments.map((_:any,index:number)=>index+1);
         const numbers=[...new Set<number>(input.attachmentNumbers)];if(numbers.length>limits.nodeBatch)throw new HttpError(400,"AGENT_BATCH_LIMIT");
         const results:any[]=[],edits:any[]=[],reused:string[]=[];
@@ -256,7 +262,7 @@ export async function executeTool(client:Client,run:Run,call:any,external:{ grou
         await rememberSources(client,run,project,nodes.filter((node:any) => node.metadata?.status !== "loading"));
         const images=[];
         if (requested && supported) for (const node of nodes.filter((node:any) => node.type === "image" && node.metadata?.storageKey)) images.push((await storedFileInfo(run.user_id,node.metadata.content,client)).url);
-        return { nodes:nodes.map((node:any) => ({...publicNode(node,true),groupId:node.metadata?.groupId ? publicNode(getNode(project,node.metadata.groupId)).id : undefined})),images,vision:{supported,requested,provided:images.length},...requested && !supported ? {notice:agentImageInputNotice} : {} };
+        return { nodes:nodes.map((node:any) => ({...publicNode(node,true),...node.type === DIRECTOR_NODE ? {director:directorSummary(node)} : {},groupId:node.metadata?.groupId ? publicNode(getNode(project,node.metadata.groupId)).id : undefined})),images,vision:{supported,requested,provided:images.length},...requested && !supported ? {notice:agentImageInputNotice} : {} };
     }
     if (name === "get_model_capabilities") {
         const channels=await attachModelProfiles((await client.query("SELECT * FROM channels WHERE enabled")).rows, client);

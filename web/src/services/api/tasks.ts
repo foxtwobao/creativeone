@@ -21,3 +21,10 @@ export const fetchWorks = (query: URLSearchParams, signal?: AbortSignal) => clou
 export const fetchTask = (id: string) => cloudApi<Task>(`/tasks/${encodeURIComponent(id)}`);
 export const renameTask = (id: string, title: string) => cloudApi(`/tasks/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ title }) });
 export const resumeTaskResult = (id: string) => cloudApi(`/tasks/${encodeURIComponent(id)}/resume-result`, { method: "POST", body: "{}" });
+
+export type WorkFolder={id:string;title:string;parentId:string|null};
+export const fetchWorkFolders=(signal:AbortSignal)=>cloudApi<{folders:WorkFolder[]}>("/work-folders",{signal});
+export const changeWorkFolder=(change:
+    {action:"create";title:string;parentId:string|null}|{action:"rename";title:string;id:string}|
+    {action:"reparent";id:string;parentId:string|null}|{action:"delete";id:string}|{action:"move";works:string[];folderId:string|null}
+)=>cloudApi("/work-folders",{method:"POST",body:JSON.stringify(change)});

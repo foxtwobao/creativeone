@@ -18,6 +18,7 @@ type Props = {
     className?: string;
     style?: CSSProperties;
     placeholder?: string;
+    ariaLabel?:string;
 };
 
 type MentionState = {
@@ -31,7 +32,7 @@ type Token =
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
-export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder }: Props) {
+export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder, ariaLabel }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
@@ -139,6 +140,12 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 suppressContentEditableWarning
                 role="textbox"
                 aria-multiline="true"
+                aria-label={ariaLabel}
+                onPaste={ariaLabel ? event=>{
+                    event.preventDefault();
+                    const plain=event.clipboardData.getData("text/plain");
+                    if(plain)document.execCommand("insertText",false,plain);
+                }:undefined}
                 className={`${className || ""} overflow-y-auto whitespace-pre-wrap break-words outline-none`}
                 style={{ ...style, cursor: "text" }}
                 onInput={() => {
@@ -301,6 +308,8 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
 }
 
 function serializeEditor(editor: HTMLElement) {
+    // An empty contenteditable keeps a single placeholder line break after deletion.
+    if (editor.childNodes.length === 1 && editor.firstChild?.nodeName === "BR") return "";
     return serializeNodes(editor.childNodes).replace(/﻿/g, "");
 }
 

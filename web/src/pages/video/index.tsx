@@ -1,3 +1,5 @@
+import { CreationResults } from "@/components/creation-results";
+import type { HomeEntry } from "@/pages/home/creation-fields";
 import { GenerationHistoryPreview } from "@/components/generation-history-preview";
 import styles from "@/layouts/creation-workbench.module.css";
 import { ParameterOptions } from "@/components/workbench-parameter-options";
@@ -9,7 +11,7 @@ import { useCloudStore } from "@/stores/use-cloud-store";
 import { cloudSession } from "@/services/api/cloud";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthorizationDraft } from "@/hooks/use-authorization-draft";
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Plus, PenLine, Search, Send, X, Trash2, Upload, VideoIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Plus, PenLine, Search, Send, X, Trash2, Upload } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
 import { App, Button, Checkbox, Drawer, Input, InputNumber, Modal, Popover, Select, Slider, Switch, Tag, Typography } from "antd";
 import { nanoid } from "nanoid";
@@ -23,10 +25,10 @@ import { H3ReferenceNotice } from "@/components/h3-reference-notice";
 import { VeoReferenceNotice } from "@/components/veo-reference-notice";
 import { videoResolutionLabel, videoSizeLabel, normalizeVideoResolutionValue } from "@/lib/video-settings";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
-import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, isVideoTaskFailed, resumeVideoGenerationTask, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { archiveMedia, useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { modelOptionName, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -80,7 +82,7 @@ type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "videoSize" |
 
 
 
-export default function VideoPage() {
+export default function VideoPage({ home }: { home?: HomeEntry }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -97,10 +99,14 @@ export default function VideoPage() {
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
-    const [referenceVideos, setReferenceVideos] = useState<ReferenceVideo[]>([]);
-    const [referenceAudios, setReferenceAudios] = useState<ReferenceAudio[]>([]);
+    const localPrompt = useState("");
+    const [prompt, setPrompt] = home?.prompt ?? localPrompt;
+    const localReferences = useState<ReferenceImage[]>([]);
+    const [references, setReferences] = home?.images ?? localReferences;
+    const localReferenceVideos = useState<ReferenceVideo[]>([]);
+    const [referenceVideos, setReferenceVideos] = home?.videos ?? localReferenceVideos;
+    const localReferenceAudios = useState<ReferenceAudio[]>([]);
+    const [referenceAudios, setReferenceAudios] = home?.audios ?? localReferenceAudios;
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [running, setRunning] = useState(false);
     const agentTaskIds=useServerAgentStore(state=>state.workbenchTasks?.video);
@@ -127,7 +133,7 @@ export default function VideoPage() {
     });
     const logs = history?.logs || [];
     const logTotal = history?.total || 0;
-    useAuthorizationDraft({ prompt, references, referenceVideos, referenceAudios, results }, (draft) => {
+    useAuthorizationDraft({ ...(home ? { creationMode: "video" } : {}), prompt, references, referenceVideos, referenceAudios, results }, (draft) => {
         setPrompt(draft.prompt);
         setReferences(draft.references);
         setReferenceVideos(draft.referenceVideos || []);
@@ -151,6 +157,7 @@ export default function VideoPage() {
     }, [running, startedAt]);
 
     useEffect(() => {
+        if (home && !results.length) return;
         const refresh = () => { if (!document.hidden) void refreshLogs(true).catch((error) => message.error(error.message)); };
         refresh();
     }, [refetchLogs, logPage, logSearch]);
@@ -172,7 +179,7 @@ export default function VideoPage() {
         setUploadingMedia((count) => count + 1);
         try {
             for (const file of imageFiles) {
-                const image = await uploadImage(file);
+                const image = await archiveMedia(file);
                 const reference = { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
                 setReferences((value) => [...value, reference]);
             }
@@ -196,7 +203,7 @@ export default function VideoPage() {
         setUploadingMedia((count) => count + 1);
         try {
             const items = await Promise.all(Array.from(files || []).filter((file) => file.type.startsWith(`${kind}/`)).map(async (file) => {
-                const stored = await uploadMediaFile(file, `reference-${kind}`);
+                const stored = await archiveMedia(file);
                 return { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey, durationMs: stored.durationMs };
             }));
             if (kind === "video") setReferenceVideos((current) => [...current, ...items]);
@@ -246,7 +253,7 @@ export default function VideoPage() {
             if (!blobs.length) { setClipboardPasteOpen(true); return; }
             let added = 0;
             for (const blob of blobs) {
-                const image = await uploadImage(blob);
+                const image = await archiveMedia(blob);
                 const reference = { id: nanoid(), name: `clipboard-${++added}`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
                 setReferences((value) => [...value, reference]);
             }
@@ -291,7 +298,7 @@ export default function VideoPage() {
 
     // Handle video-generation commands from the Agent panel by setting the prompt and optionally starting generation.
     useEffect(() => {
-        if (!videoCommand || videoCommand.nonce === processedCommandRef.current) return;
+        if (home || !videoCommand || videoCommand.nonce === processedCommandRef.current) return;
         processedCommandRef.current = videoCommand.nonce;
         clearVideoCommand();
         if (typeof videoCommand.prompt === "string") setPrompt(videoCommand.prompt);
@@ -479,6 +486,28 @@ export default function VideoPage() {
         setResults(log.status === "pending" ? [{ id: log.id, status: activeLogIdsRef.current.has(log.id) ? "pending" : "failed", error: "任务已保留，可继续查询" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed") }]);
     };
 
+    const referenceNotice = <>
+        {videoSettings.profile.family === "seedance_public" ? <section className="mt-4 px-3.5"><SeedanceReferenceNotice profile={videoSettings.profile} /></section> : null}
+        {videoSettings.wan ? <section className="mt-4 px-3.5"><WanReferenceNotice profile={videoSettings.profile} /></section> : videoSettings.h3 ? <section className="mt-4 px-3.5"><H3ReferenceNotice profile={videoSettings.profile} onConfigChange={updateConfig} referenceImageCount={videoSettings.mode === "reference" ? references.length : 0} /></section> : videoSettings.veo ? <section className="mt-4 px-3.5"><VeoReferenceNotice profile={videoSettings.profile} /></section> : null}
+    </>;
+    if (home) return home.render({
+        lockedTasks: agentTaskIds?.length ? <div className="mb-3"><WorkbenchAgentNotice kind="video"/><Button onClick={createSession}>新建创作</Button></div> : null,
+        kind: "video", model, count: 1, disabled: !canGenerate, busy: running || Boolean(uploadingMedia),
+        generate: async creation => {
+            const snapshot = buildRequestSnapshot();
+            if (!snapshot) throw new Error(t("videoWorkbench.invalidParams"));
+            await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references,
+                { videos: snapshot.referenceVideos, audios: snapshot.referenceAudios, creation });
+        },
+        summary: [videoResolutionLabel(videoSettings.resolution), videoSizeLabel(videoSettings.ratio), videoSettings.durationLabel, videoSettings.modeLabel,
+            videoSettings.fastMode === undefined ? "" : videoSettings.fastMode ? "优先处理" : "标准处理",
+            videoSettings.audioOptions && (videoSettings.generateAudio ? "生成声音" : "不生成声音"),
+            videoSettings.audioOptions && (videoSettings.watermark ? "水印" : "无水印")].filter(Boolean).join(" · "),
+        settings: <GenerationSettings compact referenceImageCount={references.length} media={{ videos: referenceVideos, audios: referenceAudios }}/>,
+        notice: referenceNotice,
+        canUpload: { image: videoSettings.profile.maxImages !== 0, video: videoSettings.profile.maxVideos !== 0, audio: videoSettings.profile.maxAudios !== 0 },
+    });
+
     return (
         <div className="studio-workbench w-full min-w-0">
             <WorkbenchAgentNotice kind="video"/>
@@ -519,18 +548,13 @@ export default function VideoPage() {
                         <Button type="primary" size="large" block icon={running ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />} disabled={!canGenerate || running || Boolean(agentTaskIds?.length)} onClick={() => void generate()}>{running ? `正在生成 · ${formatDuration(elapsedMs)}` : "生成视频"}</Button>
                     </div>
                 </section>
-                <div className={styles.output}>
-                    {!results.length ? <h2 className="mb-4 text-sm font-medium">我的视频</h2> : null}
-                {results.length ? <section className="studio-results">
-                    <header><h2>{previewLog ? "历史作品" : "生成结果"}</h2><span>{running ? `正在生成 · ${formatDuration(elapsedMs)}` : "每一帧，都是灵感"}</span></header>
-                    <div className="grid gap-4">{results.map((result) => result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} resumable={Boolean(logs.find((log) => log.id === result.id && log.status === "pending" && log.task))} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />)}</div>
-                </section> : <section className={styles.empty}><div className="studio-inspiration-empty py-8"><VideoIcon size={28} strokeWidth={1.25} /><p>在左侧填写创作内容，生成的视频会显示在这里。</p></div></section>}
-                    <section className={styles.history} aria-label="最近创作">
-                        <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-medium">最近创作</h2><button className="studio-chip" onClick={() => { setLogsOpen(true); void refreshLogs().catch((error) => message.error(error.message)); }}>全部记录</button></div>
-                        <div className="grid gap-2 sm:grid-cols-2">{logs.slice(0, 6).map((log) => <button key={log.id} type="button" className="min-w-0 rounded-xl border border-border p-3 text-left hover:bg-accent" onClick={() => { setHistoryPreview(log); setLogsOpen(true); }}><span className="block truncate text-sm">{log.title}</span><span className="mt-1 block truncate text-xs text-muted-foreground">{log.resolution} · {log.seconds ? `${log.seconds} 秒` : "模型决定时长"} · {log.status === "success" ? "已完成" : log.status === "pending" ? "待完成" : "失败"}</span></button>)}</div>
-                        {!logs.length ? <p className="py-5 text-xs text-muted-foreground">暂无创作记录，完成的任务会显示在这里。</p> : null}
-                    </section>
-                </div>
+                <CreationResults kind="video" results={results} history={Boolean(previewLog)} elapsed={running ? formatDuration(elapsedMs) : undefined}
+                    media={results.flatMap(({ video, status }) => status === "success" && video ? [video] : [])}
+                    onHistory={() => { setLogsOpen(true); void refreshLogs().catch((error) => message.error(error.message)); }}
+                    recent={logs.slice(0, 6).map(log => ({ id: log.id, title: log.title, status: log.status, detail: `${log.resolution} · ${log.seconds ? `${log.seconds} 秒` : "模型决定时长"}`,
+                        open: () => { setHistoryPreview(log); setLogsOpen(true); } }))}>
+                    {results.map((result) => result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} resumable={Boolean(logs.find((log) => log.id === result.id && log.status === "pending" && log.task))} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />)}
+                </CreationResults>
                 <p className="studio-local-note">画布ONE · 创作数据按账号保存到云端</p>
             </main> : <main className="studio-stage">
                 <div className="studio-page-tools"><span>视频创作工作台</span><button className="studio-chip" disabled={running} onClick={createSession}><PenLine size={14} />新建创作</button></div>
@@ -565,8 +589,7 @@ export default function VideoPage() {
                     </div>
                     <GenerationSettings compact referenceImageCount={references.length} media={{ videos: referenceVideos, audios: referenceAudios }} />
                     <div className="studio-composer-caption"><span>{modelOptionLabel(effectiveConfig, model)} · {videoResolutionLabel(videoSettings.resolution)} · {videoSizeLabel(videoSettings.ratio)} · {videoSettings.durationLabel} · {videoSettings.modeLabel}</span><span>{uploadingMedia ? "参考素材上传中…" : "点击生成 · Enter 换行"}</span></div>
-                    {videoSettings.profile.family === "seedance_public" ? <section className="mt-4 px-3.5"><SeedanceReferenceNotice profile={videoSettings.profile} /></section> : null}
-                    {videoSettings.wan ? <section className="mt-4 px-3.5"><WanReferenceNotice profile={videoSettings.profile} /></section> : videoSettings.h3 ? <section className="mt-4 px-3.5"><H3ReferenceNotice profile={videoSettings.profile} onConfigChange={updateConfig} referenceImageCount={videoSettings.mode === "reference" ? references.length : 0} /></section> : videoSettings.veo ? <section className="mt-4 px-3.5"><VeoReferenceNotice profile={videoSettings.profile} /></section> : null}
+                    {referenceNotice}
                 </section>
                 <p className="studio-local-note">画布ONE · 创作数据按账号保存到云端</p>
             </main>}

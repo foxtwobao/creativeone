@@ -1,3 +1,4 @@
+import { PANORAMA_NODE } from "../../shared/director.js";
 import { channelImageConfig } from "../../shared/image-models.js";
 import { attachModelProfiles } from "./model-profiles.js";
 import { Router } from "express";
@@ -58,7 +59,7 @@ export async function acceptCanvasGeneration(userId: string, channel: Channel, p
     if (!output || output.generationId !== canvasContext.generationId) throw new HttpError(409, "CANVAS_GENERATION_CHANGED");
     canvasContext.nodeId = node.id;
     if (canvasContext.outputId) canvasContext.outputId = output.id;
-    if (node.type !== channel.capability) throw new HttpError(400, "INVALID_CANVAS_GRAPH");
+    if (node.type !== channel.capability && !(node.type === PANORAMA_NODE && channel.capability === "image" && canvasContext.outputId)) throw new HttpError(400, "INVALID_CANVAS_GRAPH");
     const previous = (await client.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND canvas_project_id=$2 AND canvas_generation_id=$3", [userId, canvasContext.projectId, canvasContext.generationId])).rows[0];
     if (previous) {
         if (previous.channel_id !== channel.id || previous.path !== path || previous.canvas_node_id !== node.id || previous.canvas_output_id !== (canvasContext.outputId ? output.id : null) || !isDeepStrictEqual(previous.request.canvas_submission, submission)) throw new HttpError(409, "PROJECT_OPERATION_CONFLICT");
@@ -108,6 +109,43 @@ export async function acceptCanvasGeneration(userId: string, channel: Channel, p
 }
 
 export const aiRouter = Router();
+// Aggregate on the owner side. Never expose request bodies, provider routing or credentials.
+aiRouter.get("/usage-summary", async (req, res) => {
+    const { from, until,kind,model } = z.object({ from: z.iso.datetime().optional(), until: z.iso.datetime().optional(),kind:z.string().optional(),model:z.string().optional() }).parse(req.query);
+    const source=`WITH records AS (
+            SELECT capability AS kind, model, status, created_at, NULL::numeric AS tokens,
+                   completed_at AS finished, id::text AS id, coalesce(request->>'user_prompt',title) AS prompt,
+                   CASE WHEN status='succeeded' THEN '已生成' WHEN status='failed' THEN '生成失败' END AS response
+            FROM generation_tasks WHERE user_id=$1
+            UNION ALL
+            SELECT CASE WHEN s.kind='compaction' THEN 'summary' ELSE 'assistant' END,
+                   r.model_config->>'model',
+                   CASE WHEN s.status='requesting' THEN 'running' WHEN s.status='unknown' THEN 'unknown'
+                        WHEN s.decision->>'valid'='true' THEN 'succeeded'
+                        WHEN s.decision ? 'error' OR s.decision ? 'status' OR s.decision->>'valid'='false' THEN 'failed'
+                        ELSE 'unknown' END,
+                   s.created_at, (s.usage->>'totalTokens')::numeric,s.responded_at,s.run_id::text||':'||s.step,
+                   CASE WHEN s.kind='compaction' THEN '会话摘要' ELSE r.input->>'goal' END,
+                   CASE WHEN s.kind='compaction' THEN NULL WHEN s.decision->>'valid'='true' THEN nullif(s.decision->>'text','') END
+            FROM agent_steps s JOIN agent_runs r ON s.run_id=r.id WHERE r.user_id=$1
+        ), filtered AS (
+            SELECT *, CASE WHEN status IN ('succeeded','failed') THEN extract(epoch FROM finished-created_at)::float8 END AS seconds
+            FROM records WHERE ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at < $3)
+        )`;
+    if(kind && model){
+        const {rows}=await db.query(source+` SELECT id,status,created_at AS "createdAt",tokens::float8,seconds,prompt,response FROM filtered WHERE kind=$4 AND model=$5 ORDER BY created_at DESC,id`,[res.locals.user.id,from,until,kind,model]);
+        return res.json({rows});
+    }
+    const { rows } = await db.query(source+`
+        SELECT kind, model, count(*)::int AS total, count(*) FILTER (WHERE status='succeeded')::int AS succeeded,
+               count(*) FILTER (WHERE status='failed')::int AS failed,
+               count(*) FILTER (WHERE status IN ('pending','running'))::int AS active,
+               sum(tokens)::float8 AS tokens, max(created_at) AS latest,avg(seconds) AS "averageSeconds"
+        FROM filtered
+        GROUP BY kind, model ORDER BY total DESC, latest DESC`, [res.locals.user.id, from, until]);
+    res.json({ rows });
+});
+
 aiRouter.post("/tasks/status", async (req, res) => {
     const { ids } = z.object({ ids: z.array(z.uuid()) }).strict().parse(req.body);
     const { rows } = await db.query("SELECT id,status FROM generation_tasks WHERE user_id=$1 AND id=ANY($2::uuid[]) AND NOT hidden_from_works", [res.locals.user.id, ids]);
@@ -157,10 +195,36 @@ aiRouter.all("/ai/:channel/v1/*path", async (req, res, next) => {
 }, async (req, res) => {
     const channelId = requireUuid(req.params.channel);
     const path = (Array.isArray(req.params.path) ? req.params.path : [req.params.path]).join("/");
+    // Rebuild only the payload of a finished turn. Channel validation, pricing access,
+    // file ownership and the new turn's idempotency still follow normal submission.
+    let audioContext:string|undefined;
+    if (req.body?.regenerate_from !== undefined) {
+        if (req.method!=="POST" || !req.is("application/json")) throw new HttpError(400,"INVALID_REQUEST");
+        const {regenerate_from,creation_context}=z.object({
+            regenerate_from:z.uuid(),creation_context:z.object({sessionId:z.uuid(),turnId:z.uuid(),slot:z.number().int().nonnegative()}).strict()
+        }).strict().parse(req.body);
+        const source=(await db.query(`SELECT capability,request,model FROM generation_tasks WHERE user_id=$1 AND id=$2
+            AND creation_session_id=$3 AND channel_id=$4 AND path=$5 AND creation_turn_id<>$6
+            AND status IN ('succeeded','failed','expired','cancelled') AND NOT hidden_from_history`,
+            [res.locals.user.id,regenerate_from,creation_context.sessionId,channelId,path,creation_context.turnId])).rows[0];
+        if (!source?.request || source.request.model!==source.model) throw new HttpError(409,"CREATION_SOURCE_UNAVAILABLE");
+        const {canvas_source,canvas_submission,canvas_context,...request}=source.request;
+        if(source.capability==="audio"){
+            audioContext=request.audio_context;
+            req.body={model:source.model,audio_type:request.audio_type,audio_input:request.audio_input,
+                submission_id:creation_context.turnId,title:request.audio_title,creation_context};
+        }else req.body={...request,creation_context};
+    }
     const userPrompt = req.body?.user_prompt === undefined ? undefined : z.string().parse(req.body.user_prompt);
     if (req.body) delete req.body.user_prompt;
     const canvasContext = req.body?.canvas_context === undefined ? undefined : canvasContextSchema.parse(req.body.canvas_context);
     if (req.body) delete req.body.canvas_context;
+    const creation = req.body?.creation_context === undefined ? undefined :
+        z.object({ sessionId: z.uuid(), turnId: z.uuid(), slot: z.number().int().nonnegative() }).strict().parse(req.body.creation_context);
+    if (creation) {
+        if (canvasContext || req.method !== "POST" || req.is("multipart/form-data")) throw new HttpError(400, "INVALID_REQUEST");
+        delete req.body.creation_context;
+    }
     let audioSubmission: ReturnType<typeof audioSubmissionSchema.parse> | undefined;
     const videoMatch = /^(contents\/generations\/tasks|videos)\/([\w-]+)(\/resume)?$/.exec(path);
     const user = res.locals.user;
@@ -192,7 +256,7 @@ aiRouter.all("/ai/:channel/v1/*path", async (req, res, next) => {
             audioSubmission = audioSubmissionSchema.parse(req.body);
             if (!canvasContext && !audioSubmission.submission_id) throw new HttpError(400, "INVALID_REQUEST");
             if (channel.audio_types?.[req.body.model] !== audioSubmission.audio_type) throw new HttpError(400, "AUDIO_MODEL_TYPE_REQUIRED");
-            req.body = canvasContext ? { model: req.body.model, audio_type: audioSubmission.audio_type, audio_input: audioSubmission.audio_input } : audioSnapshot(req.body.model, audioSubmission.audio_type, audioSubmission.audio_input);
+            req.body = canvasContext ? { model: req.body.model, audio_type: audioSubmission.audio_type, audio_input: audioSubmission.audio_input } : audioSnapshot(req.body.model, audioSubmission.audio_type, audioSubmission.audio_input, audioContext);
         }
         if (req.method === "POST" && channel.capability === "image") {
             try { channelImageConfig(channel, req.body.model); } catch { throw new HttpError(400, "INVALID_IMAGE_MODEL_TYPES"); }
@@ -210,6 +274,7 @@ aiRouter.all("/ai/:channel/v1/*path", async (req, res, next) => {
             : videoRequestCapabilityError(req.body.model, channelVideoConfig(channel, req.body.model), req.body);
         if (error) return res.status(400).json({ error: "MODEL_CAPABILITY_INVALID", message: error, retryable: false, requestId: res.locals.requestId });
     }
+    if (creation && !["image", "video", "audio"].includes(channel.capability)) throw new HttpError(400, "INVALID_REQUEST");
     if (canvasContext && !["image", "video", "audio", "text"].includes(channel.capability)) throw new HttpError(403, "ENDPOINT_NOT_ALLOWED");
     if (canvasContext && req.is("multipart/form-data")) throw new HttpError(400, "INVALID_REQUEST");
     let requestSnapshot: Record<string, any> = { ...structuredClone(req.body || {}), ...(userPrompt === undefined ? {} : { user_prompt: userPrompt }), ...(audioSubmission ? { audio_title: audioSubmission.title || "" } : {}) };
@@ -249,6 +314,15 @@ aiRouter.all("/ai/:channel/v1/*path", async (req, res, next) => {
     const submission = structuredClone(requestSnapshot);
     const existingTask = await transaction(async (client) => {
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
+        if (creation) {
+            const previous = (await client.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND creation_session_id=$2 AND creation_turn_id=$3 AND creation_slot=$4", [user.id, creation.sessionId, creation.turnId, creation.slot])).rows[0];
+            if (previous) {
+                if (previous.channel_id !== channelId || previous.path !== path || !isDeepStrictEqual(previous.request, requestSnapshot)) throw new HttpError(409, "CREATION_SLOT_CONFLICT");
+                return previous;
+            }
+            if((await client.query("SELECT 1 FROM creation_sessions WHERE id=$1 AND user_id=$2 AND archived",[creation.sessionId,user.id])).rowCount)
+                throw new HttpError(409,"CREATION_SESSION_ARCHIVED");
+        }
         if (audioSubmission?.submission_id && !canvasContext) {
             const previous = (await client.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND capability='audio' AND submission_id=$2", [user.id, audioSubmission.submission_id])).rows[0];
             if (previous) {
@@ -258,7 +332,7 @@ aiRouter.all("/ai/:channel/v1/*path", async (req, res, next) => {
         }
         if (canvasContext) return acceptCanvasGeneration(user.id, channel, path, submission, canvasContext, apiKey.group_id, canvasSettings, client);
         for (const key of fileReferences(requestSnapshot)) if (!(await client.query("SELECT 1 FROM files WHERE user_id=$1 AND key=$2", [user.id, key])).rowCount) throw new HttpError(404, "FILE_NOT_FOUND");
-        await client.query("INSERT INTO generation_tasks (id,user_id,channel_id,group_id,model,capability,path,status,provider,request,title,submission_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", [taskId,user.id,channelId,apiKey.group_id,req.body.model,channel.capability,path,audioSubmission ? "pending" : "running",modelProvider,JSON.stringify(requestSnapshot),audioSubmission?.title || null,audioSubmission?.submission_id || null]);
+        await client.query("INSERT INTO generation_tasks (id,user_id,channel_id,group_id,model,capability,path,status,provider,request,title,submission_id,creation_session_id,creation_turn_id,creation_slot) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)", [taskId,user.id,channelId,apiKey.group_id,req.body.model,channel.capability,path,audioSubmission ? "pending" : "running",modelProvider,JSON.stringify(requestSnapshot),audioSubmission?.title || null,audioSubmission?.submission_id || null,creation?.sessionId,creation?.turnId,creation?.slot]);
     });
     if (canvasContext || audioSubmission) { res.setHeader("X-Generation-Task-Id", existingTask?.id || taskId); return res.status(202).json({ canvasTaskId: existingTask?.id || taskId }); }
     if (existingTask) {

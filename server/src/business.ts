@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { once } from "node:events";
@@ -11,7 +11,7 @@ import { env } from "./config.js";
 import { audioInputSchema } from "./audio.js";
 import { HttpError, requireUuid } from "./http.js";
 import { readAccountData, changeAccountData, cleanupAccountFiles } from "./account-data.js";
-import { mergeWorks, workSearchText } from "../../shared/works.js";
+import { mergeWorks, taskMedia, assetMedia, workSearchText } from "../../shared/works.js";
 import { taskErrorMessage } from "./model-errors.js";
 import { readAssets, fileReferences } from "./storage.js";
 import { attachCanvasTask, recoverCanvasResults, recoverUnacceptedCanvasSlots } from "./canvas-tasks.js";
@@ -25,6 +25,12 @@ export const businessRouter = Router();
 const configKey = "infinite-canvas:ai_config_store", pluginKey = "infinite-canvas:plugin_store";
 const generationFields = { generationId: z.string().min(1).optional(), generationTaskId: z.string().min(1).optional(), status: z.enum(["idle", "loading", "success", "error"]).optional() };
 const canvasMetadata = z.object({ ...generationFields,
+    directorScene: z.object({
+        project: z.object({ assets: z.array(z.unknown()), cameras: z.array(z.unknown()), objects: z.array(z.unknown()) }).passthrough(),
+        keys: z.array(z.string().min(1)),
+        files: z.array(z.object({ key: z.string().min(1), storageKey: z.string().regex(/^(image|file):[^\s]+$/) }).strict()),
+    }).strict().refine(scene => scene.keys.length === scene.files.length && new Set(scene.keys).size === scene.keys.length &&
+        scene.files.every((file, i) => file.key === scene.keys[i])).optional(),
     audioInput: audioInputSchema.optional(), audioDrafts: z.object({ speech: audioInputSchema.options[0].optional(), music: audioInputSchema.options[1].optional() }).strict().optional(),
     prompt: z.string().optional(), composerContent: z.string().optional(), content: z.string().optional(), model: z.string().optional(),
     size: z.string().optional(), videoSize: z.string().optional(), quality: z.string().optional(), background: z.string().optional(), seconds: z.string().optional(), vquality: z.string().optional(),
@@ -120,10 +126,12 @@ businessRouter.get("/projects/:id/task-status", async (req, res) => {
     res.json({ contentRevision: Number(project.content_revision), tasks: [...rows, ...operations.filter((operation: string) => !rows.some((task) => task.generationId === operation)).map((generationId: string) => ({ generationId, status: "not_accepted" }))] });
 });
 businessRouter.post("/projects/archive/validate", async (req, res) => {
-    const archive = z.object({ app: z.literal("infinite-canvas"), version: z.literal(4), exportedAt: z.string(), projects: z.array(z.object({ project: projectFields.pick({ title: true, nodes: true, connections: true, backgroundMode: true, showImageInfo: true, viewport: true }).strict(), files: z.array(z.object({ storageKey: z.string().min(1), path: z.string().min(1), mimeType: z.string().regex(/^(image|video|audio)\//), bytes: z.number().int().nonnegative() }).strict()) }).strict()) }).strict().parse(req.body);
+    const archive = z.object({ app: z.literal("infinite-canvas"), version: z.literal(4), exportedAt: z.string(), projects: z.array(z.object({ project: projectFields.pick({ title: true, nodes: true, connections: true, backgroundMode: true, showImageInfo: true, viewport: true }).strict(), files: z.array(z.object({ storageKey: z.string().min(1), path: z.string().min(1), mimeType: z.union([z.string().regex(/^(image|video|audio)\//), z.literal("application/octet-stream")]), bytes: z.number().int().nonnegative() }).strict()) }).strict()) }).strict().parse(req.body);
     for (const item of archive.projects) {
         validateCanvasGraph(item.project.nodes, item.project.connections);
         if (!canvasArchiveMediaValid(item.project.nodes as CanvasNodeData[])) throw new HttpError(400, "INVALID_CANVAS_ARCHIVE");
+        const models = new Set(item.project.nodes.flatMap(node => node.type === "director-desk:studio" ? node.metadata?.directorScene?.files.map(file => file.storageKey) ?? [] : []));
+        if (item.files.some(file => file.mimeType === "application/octet-stream" && !models.has(file.storageKey))) throw new HttpError(400, "INVALID_CANVAS_ARCHIVE");
         const keys = new Set(item.files.map((file) => file.storageKey));
         if (keys.size !== item.files.length || [...fileReferences(item.project)].some((key) => !keys.has(key))) throw new HttpError(400, "INVALID_CANVAS_ARCHIVE");
     }
@@ -293,7 +301,14 @@ businessRouter.get("/assets/export", async (_req, res) => {
         if (files.some((item) => item.storageKey === file.key)) continue;
         files.push({ storageKey: file.key, path: `files/${encodeURIComponent(file.key)}.${file.mime_type.split("/")[1].split("+")[0]}`, mimeType: file.mime_type, bytes: Number(file.bytes), diskId: file.disk_id });
     }
-    res.setHeader("Content-Type", "application/zip"); res.setHeader("Content-Disposition", 'attachment; filename="creativeone-assets.zip"');
+    const manifest=JSON.stringify({ app: "infinite-canvas", version: 1, exportedAt: new Date().toISOString(), assets, files: files.map(({ diskId, ...file }) => file) });
+    await streamZip(res, "creativeone-assets.zip", [...files,{path:"assets.json",text:manifest}]);
+});
+
+type ZipItem = {path:string;diskId:string} | {path:string;text:string};
+async function streamZip(res:Response, name:string, files:ZipItem[]) {
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", 'attachment; filename="'+name+'"');
     const zip = new Zip((error, bytes, final) => { if (error) res.destroy(error); else { res.write(bytes); if (final) res.end(); } });
     const disconnect = new AbortController();
     const onClose = () => disconnect.abort(); res.once("close", onClose);
@@ -301,6 +316,11 @@ businessRouter.get("/assets/export", async (_req, res) => {
         for (const file of files) {
             if (res.destroyed) return;
             const entry = new ZipPassThrough(file.path); zip.add(entry);
+            if ("text" in file) {
+                entry.push(new TextEncoder().encode(file.text),true);
+                if (res.writableNeedDrain) await once(res,"drain",{signal:disconnect.signal});
+                continue;
+            }
             for await (const chunk of createReadStream(resolve(env.MEDIA_DIR, file.diskId))) {
                 if (res.destroyed) return;
                 entry.push(chunk);
@@ -308,23 +328,134 @@ businessRouter.get("/assets/export", async (_req, res) => {
             }
             entry.push(new Uint8Array(), true);
         }
-        const manifest = new ZipPassThrough("assets.json"); zip.add(manifest);
-        manifest.push(new TextEncoder().encode(JSON.stringify({ app: "infinite-canvas", version: 1, exportedAt: new Date().toISOString(), assets, files: files.map(({ diskId, ...file }) => file) })), true);
         zip.end();
     } finally { res.off("close", onClose); zip.terminate(); }
+}
+
+function zipName(name:string) {
+    return name.replace(/[\x00-\x1f/\\:*?"<>|]/g,"_").trim().replace(/[. ]+$/,"") || "未命名";
+}
+businessRouter.post("/works/export",async(req,res)=>{
+    const user=res.locals.user.id;
+    const ids=[...new Set(z.object({works:z.array(z.string()).min(1)}).strict().parse(req.body).works)];
+    const [assets,tasks,folders,locations,media]=await Promise.all([
+        readAssets(user),
+        db.query("SELECT id,title,model,path,capability,result,status FROM generation_tasks WHERE user_id=$1 AND status='succeeded' AND NOT hidden_from_works AND ('task:'||id::text)=ANY($2::text[])",[user,ids]),
+        db.query("SELECT id,parent_id,title FROM work_folders WHERE user_id=$1",[user]),
+        db.query("SELECT work_id,folder_id FROM work_locations WHERE user_id=$1 AND work_id=ANY($2::text[])",[user,ids]),
+        db.query("SELECT namespace,key,mime_type,disk_id FROM files WHERE user_id=$1",[user]),
+    ]);
+    const byId=new Map(assets.map(a=>["asset:"+a.id,a]));
+    const byTask=new Map(tasks.rows.map(row=>["task:"+row.id,row]));
+    const parent=new Map(folders.rows.map(row=>[row.id,row]));
+    const folder=new Map(locations.rows.map(row=>[row.work_id,row.folder_id]));
+    const stored=new Map(media.rows.map(row=>[row.namespace+"/"+row.key,row]));
+    const paths=new Set<string>(), entries:ZipItem[]=[];
+    for(const id of ids){
+        const asset=byId.get(id),task=byTask.get(id);
+        if(!asset && !task)throw new HttpError(404,"WORK_NOT_FOUND");
+        const parts:string[]=[],seen=new Set<string>();
+        for(let dir=folder.get(id);dir;dir=parent.get(dir)?.parent_id){
+            if(seen.has(dir))throw new HttpError(409,"FOLDER_CYCLE");
+            seen.add(dir);
+            parts.unshift(zipName(parent.get(dir).title));
+        }
+        const title=zipName(asset?.title || task?.title || task?.model || "作品");
+        const pathFor=(ext:string)=>{
+            let path="",i=0;
+            const base=title.toLowerCase().endsWith("."+ext)?title.slice(0,-1-ext.length):title;
+            do { path=[...parts,base+(i?" ("+i+")":"")+"."+ext].join("/"); i++; } while(paths.has(path.toLowerCase()));
+            paths.add(path.toLowerCase());
+            return path;
+        };
+        if(asset?.kind==="text" || task?.capability==="text"){
+            const text=asset?.kind==="text"?asset.data.content:task.result?.text;
+            if(typeof text!=="string")throw new HttpError(409,"FILE_NOT_SYNCED");
+            entries.push({path:pathFor("txt"),text});
+            continue;
+        }
+        const files=asset?assetMedia(asset):taskMedia(task);
+        if(!files.length)throw new HttpError(409,"FILE_NOT_SYNCED");
+        for(const item of files){
+            const match=/^\/api\/files\/(image_files|media_files)\/([^/?#]+)$/.exec(item.url);
+            const file=match && stored.get(match[1]+"/"+decodeURIComponent(match[2]));
+            if(!file)throw new HttpError(409,"FILE_NOT_SYNCED");
+            const ext=file.mime_type.split("/")[1].split("+")[0];
+            entries.push({path:pathFor(file.mime_type==="audio/mpeg"?"mp3":ext),diskId:file.disk_id});
+        }
+    }
+    await streamZip(res,"creativeone-works.zip",entries);
+});
+
+businessRouter.get("/work-folders",async(_req,res)=>{
+    const {rows}=await db.query('SELECT id,parent_id AS "parentId",title FROM work_folders WHERE user_id=$1 ORDER BY title,id',[res.locals.user.id]);
+    res.json({folders:rows});
+});
+businessRouter.post("/work-folders",async(req,res)=>{
+    const change=z.discriminatedUnion("action",[
+        z.object({action:z.literal("create"),parentId:z.uuid().nullable(),title:z.string().trim().min(1)}).strict(),
+        z.object({action:z.literal("reparent"),id:z.uuid(),parentId:z.uuid().nullable()}).strict(),
+        z.object({action:z.literal("rename"),id:z.uuid(),title:z.string().trim().min(1)}).strict(),
+        z.object({action:z.literal("delete"),id:z.uuid()}).strict(),
+        z.object({action:z.literal("move"),folderId:z.uuid().nullable(),works:z.array(z.string()).min(1)}).strict()
+    ]).parse(req.body);
+    const user=res.locals.user.id;
+    await transaction(async client=>{
+        await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[user]);
+        const folder=change.action==="move"?change.folderId:change.action==="create"?change.parentId:change.id;
+        if(folder && !(await client.query("SELECT 1 FROM work_folders WHERE user_id=$1 AND id=$2",[user,folder])).rowCount)
+            throw new HttpError(404,"FOLDER_NOT_FOUND");
+        if(change.action==="create")await client.query("INSERT INTO work_folders(user_id,id,parent_id,title) VALUES($1,$2,$3,$4)",[user,randomUUID(),folder,change.title]);
+        if(change.action==="reparent"){
+            const parents=new Map((await client.query("SELECT id,parent_id FROM work_folders WHERE user_id=$1",[user])).rows.map(row=>[row.id,row.parent_id]));
+            const seen=new Set([change.id]);
+            for(let id=change.parentId;id;id=parents.get(id)){
+                if(!parents.has(id))throw new HttpError(404,"FOLDER_NOT_FOUND");
+                if(seen.has(id))throw new HttpError(400,"FOLDER_CYCLE");
+                seen.add(id);
+            }
+            await client.query("UPDATE work_folders SET parent_id=$3 WHERE user_id=$1 AND id=$2",[user,change.id,change.parentId]);
+        }
+        if(change.action==="rename")await client.query("UPDATE work_folders SET title=$3 WHERE user_id=$1 AND id=$2",[user,folder,change.title]);
+        if(change.action==="delete"){
+            await client.query("UPDATE work_folders SET parent_id=NULL WHERE user_id=$1 AND parent_id=$2",[user,folder]);
+            await client.query("DELETE FROM work_folders WHERE user_id=$1 AND id=$2",[user,folder]);
+        }
+        if(change.action==="move"){
+            const ids=[...new Set(change.works)];
+            const owned=new Set((await readAssets(user,client)).map(a=>"asset:"+a.id));
+            const tasks=await client.query("SELECT id FROM generation_tasks WHERE user_id=$1 AND NOT hidden_from_works AND status='succeeded' AND ('task:'||id::text)=ANY($2::text[])",[user,ids]);
+            for(const row of tasks.rows)owned.add("task:"+row.id);
+            if(ids.some(id=>!owned.has(id)))throw new HttpError(404,"WORK_NOT_FOUND");
+            if(folder)await client.query("INSERT INTO work_locations(user_id,work_id,folder_id) SELECT $1,unnest($2::text[]),$3 ON CONFLICT(user_id,work_id) DO UPDATE SET folder_id=excluded.folder_id",[user,ids,folder]);
+            else await client.query("DELETE FROM work_locations WHERE user_id=$1 AND work_id=ANY($2::text[])",[user,ids]);
+        }
+    });
+    res.json({ok:true});
 });
 
 businessRouter.get("/works", async (req, res) => {
-    const query = z.object({ page: z.coerce.number().int().positive().default(1), pageSize: z.coerce.number().int().positive().default(10), view: z.enum(["works", "tasks"]).default("works"), kind: z.string().default("all"), audioCategory: z.enum(["all", "music", "speech"]).default("all"), status: z.string().default("all"), source: z.string().default("all"), keyword: z.string().default("") }).parse(req.query);
+    const query = z.object({ sort:z.enum(["newest","oldest","name"]).default("newest"), folder:z.union([z.uuid(),z.literal("unfiled")]).optional(), page: z.coerce.number().int().positive().default(1), pageSize: z.coerce.number().int().positive().default(10), view: z.enum(["works", "tasks"]).default("works"), kind: z.string().default("all"), audioCategory: z.enum(["all", "music", "speech"]).default("all"), status: z.string().default("all"), source: z.string().default("all"), keyword: z.string().default("") }).parse(req.query);
     const assets = await readAssets(res.locals.user.id);
     const { rows } = await db.query("SELECT id,title,channel_id,upstream_id,model,capability,path,status,result,error,upstream_error,request,created_at,updated_at FROM generation_tasks WHERE user_id=$1 AND NOT hidden_from_works ORDER BY created_at DESC", [res.locals.user.id]);
     const tasks = rows.map(({ upstream_error, ...task }) => ({ ...task, created_at: task.created_at.toISOString(), error_message: taskErrorMessage({ ...task, upstream_error }) }));
     const activeTasks = tasks.filter((task) => ["pending", "running"].includes(task.status)).map(({id,status}) => ({ id, status }));
+    const locations=new Map<string,string>();
+    if(query.folder)for(const row of (await db.query("SELECT work_id,folder_id FROM work_locations WHERE user_id=$1",[res.locals.user.id])).rows)locations.set(row.work_id,row.folder_id);
     const works = mergeWorks(assets, tasks).filter((work) => (query.view === "tasks" ? Boolean(work.task) : work.state === "completed")
+        && (!query.folder || (locations.get(work.id)??"unfiled")===query.folder)
         && (query.audioCategory === "all" || (query.audioCategory === "speech" ? (work.task?.request?.audio_type || work.asset?.metadata?.audioType) === "gemini-tts" : ["lyria", "suno"].includes(String(work.task?.request?.audio_type || work.asset?.metadata?.audioType))))
         && (query.kind === "all" || work.kind === query.kind)
         && (query.view !== "tasks" || query.status === "all" || (query.status === "processing" ? work.state === "processing" : work.task?.status === query.status))
         && (query.view === "tasks" || query.source === "all" || work.source === query.source)
         && (!query.keyword || workSearchText(work).includes(query.keyword.toLowerCase())));
+    if(query.view==="works"){
+        if(query.sort==="oldest")works.reverse();
+        if(query.sort==="name"){
+            const title=(work:typeof works[number])=>work.asset?.title || work.task?.title || work.assets[0]?.title || work.task?.model || "";
+            const collator=new Intl.Collator("zh-CN",{numeric:true});
+            works.sort((a,b)=>collator.compare(title(a),title(b)) || a.id.localeCompare(b.id));
+        }
+    }
     res.json({ works: works.slice((query.page-1)*query.pageSize,query.page*query.pageSize), total: works.length, activeTasks });
 });

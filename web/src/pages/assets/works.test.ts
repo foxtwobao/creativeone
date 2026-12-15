@@ -28,7 +28,9 @@ test("pending completes with the same identity and paused tasks need attention",
     expect(after[1].state).toBe("attention");
 });
 test("media descriptors cover audio and video without fetching files", () => {
-    expect(taskMedia(task("audio", { capability: "audio", result: { url: "/audio" } }))).toEqual([{ url: "/audio" }]);
+    const file = { url: "/audio", storageKey: "audio:task:0", bytes: 1024, mimeType: "audio/mpeg", width: 0, height: 0, format: "mp3" };
+    const alternate = { ...file, url: "/alternate", storageKey: "audio:task:2" };
+    expect(taskMedia(task("audio", { capability: "audio", result: { audios: [{ file }, { error: "保存失败" }, { file: alternate }] } }))).toEqual([file, alternate]);
     expect(taskMedia(task("video", { result: { file: { url: "/video", width: 960, height: 540 } } }))[0].width).toBe(960);
 });
 test("task prompts use the saved user input and search Seedance content without inventing missing history", () => {

@@ -1,5 +1,5 @@
 import i18n from "@/i18n";
-import { modelVideoProfileOf, modelVideoTypeOf, type AiConfig } from "@/stores/use-config-store";
+import { visibleChoices, modelVideoProfileOf, modelVideoTypeOf, type AiConfig } from "@/stores/use-config-store";
 import { inferVideoRatio, parseVideoResolution, VIDEO_SECONDS_MIN, VIDEO_SECONDS_MAX, videoRatioOptions } from "./media-size";
 import { videoSwitchSettings, videoDurationRange, videoCapabilityError, videoReferenceMode } from "../../../shared/video-models";
 
@@ -43,7 +43,7 @@ export function videoSettingsForModel(config: AiConfig, model: string, imageCoun
         durationLabel: profile.durationConfigurable ? videoSecondsLabel(seconds) : "模型决定时长",
         modeLabel: veo && !imageCount ? "文生视频" : videoModeLabel(mode),
         ratios: videoRatioOptions.filter((item) => profile.ratios.includes(item.value) && (!framesAdaptive || item.value === "auto")),
-        resolutions: profile.resolutions.map((value) => ({ value, label: videoResolutionLabel(value) })),
+        resolutions: visibleChoices(profile.resolutions, config.hiddenVideoScale, resolution).map((value) => ({ value, label: videoResolutionLabel(value) })),
         secondsRange: videoDurationRange(profile, resolution) || videoSecondsRange,
         autoSeconds: videoDurationRange(profile, resolution)?.auto || false,
         automaticDuration: videoDurationRange(profile, resolution)?.auto === true && seconds === "-1",

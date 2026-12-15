@@ -6,16 +6,15 @@ import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
 import UserLayout from "@/layouts/user-layout";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const AudioPage = lazyWithReload(() => import("@/pages/audio"));
 const AssetsPage = lazyWithReload(() => import("@/pages/assets"));
 const CanvasPage = lazyWithReload(() => import("@/pages/canvas"));
 const CanvasProjectPage = lazyWithReload(() => import("@/pages/canvas/project"));
 const ConfigPage = lazyWithReload(() => import("@/pages/config"));
+const CreatePage = lazyWithReload(() => import("@/pages/create"));
 const HomePage = lazyWithReload(() => import("@/pages/home"));
-const ImagePage = lazyWithReload(() => import("@/pages/image"));
 const NotFound = lazyWithReload(() => import("@/pages/not-found"));
 const PromptsPage = lazyWithReload(() => import("@/pages/prompts"));
-const VideoPage = lazyWithReload(() => import("@/pages/video"));
+const UsagePage = lazyWithReload(() => import("@/pages/usage"));
 const ImagePresetsPage = lazyWithReload(() => import("@/pages/admin/image-presets"));
 const VideoPresetsPage = lazyWithReload(() => import("@/pages/admin/video-presets"));
 const ChannelsPage = lazyWithReload(() => import("@/pages/admin/channels"));
@@ -32,11 +31,14 @@ export const router = createBrowserRouter([
             </UserLayout>
         ),
         children: [
-            { path: "/", element: features.originalUi ? <HomePage /> : features.canvas ? <Navigate to="/canvas" replace /> : <Navigate to="/studio" replace /> },
-            { path: "/image", element: <ImagePage /> },
-            { path: "/studio", element: <ImagePage /> },
-            { path: "/audio", element: <AudioPage /> },
-            { path: "/video", element: features.video ? <VideoPage /> : <Navigate to="/studio" replace /> },
+            { path: "/", element: <HomePage /> },
+            { path: "/create", element: <HomePage key="create" /> },
+            { path: "/create/:id", element: <CreatePage /> },
+            { path: "/image", element: <HomePage key="image" initialMode="image" /> },
+            { path: "/studio", element: <HomePage key="studio" initialMode="image" /> },
+            { path: "/audio", element: <HomePage key="audio" initialMode="audio" /> },
+            { path: "/video", element: features.video ? <HomePage key="video" initialMode="video" /> : <Navigate to="/studio" replace /> },
+            { path: "/usage", element: <UsagePage /> },
             { path: "/assets", element: <AssetsPage /> },
             { path: "/prompts", element: <PromptsPage /> },
             { path: "/canvas", element: features.canvas ? <CanvasPage /> : <Navigate to="/studio" replace /> },

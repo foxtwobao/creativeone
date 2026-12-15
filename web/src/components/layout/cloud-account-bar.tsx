@@ -7,7 +7,7 @@ import { ArrowUpRight, RefreshCw, WalletMinimal } from "lucide-react";
 import { cloudSession, logoutCloud } from "@/services/api/cloud";
 import { exportUnsavedChanges, retryCloudSave } from "@/services/cloud-storage";
 import { useCloudStore } from "@/stores/use-cloud-store";
-import { flushCanvasPersistence, hasPendingCanvasPersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { saveCanvasCopy, flushCanvasPersistence, hasPendingCanvasPersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 import { useOneNavigation } from "@/hooks/use-one-navigation";
 import { useModelAuthorizationRecovery } from "@/hooks/use-model-authorization-recovery";
@@ -33,6 +33,18 @@ export function CloudAccountBar() {
     useEffect(() => { void loadBalance(); }, [loadBalance, userId]);
     const [details, setDetails] = useState(false);
     const [retrying, setRetrying] = useState(false);
+    const projectId=useCanvasStore(state=>state.current?.id);
+    const [copying,setCopying]=useState(false);
+    const saveCopy=async(id:string)=>{
+        setCopying(true);
+        try {
+            const copy=await saveCanvasCopy(id);
+            setDetails(false);
+            navigate("/canvas/"+copy);
+            message.success("已另存为新画布，原画布保留");
+        } catch(error){message.error((error as Error).message);}
+        finally {setCopying(false);}
+    };
     const pendingCanvas = useCanvasStore((state) => state.pendingCount);
     const failed = Object.keys(errors).length > 0;
     const needsLogin = Boolean(errors.session);
@@ -100,10 +112,14 @@ export function CloudAccountBar() {
             <div className="space-y-3">
                 {Object.entries(errors).map(([key, error]) => <p key={key}>{error}</p>)}
                 <p className="text-sm text-muted-foreground">未保存的修改仅保留在当前页面，关闭或刷新后会丢失。</p>
+                {!needsLogin && projectId && errors["projects/"+projectId] && <div className="space-y-2 rounded-xl bg-muted p-3">
+                    <p className="text-sm">将当前节点、连线和视图保存到新画布。助手会话和已提交的任务留在原画布。</p>
+                    <Button type="primary" loading={copying} disabled={saving>0 || retrying} onClick={()=>void saveCopy(projectId)}>另存为新画布</Button>
+                </div>}
                 <div className="flex flex-wrap gap-2">
                     <Button disabled={saving > 0} onClick={() => saveAs(exportUnsavedChanges(), "creativeone-unsaved.json")}>导出未保存修改</Button>
                     {!needsLogin ? <Button loading={retrying} disabled={saving > 0} onClick={() => void retry()}>重试保存</Button> : null}
-                    <Button danger disabled={saving > 0} onClick={() => modal.confirm({ title: "放弃当前页面未保存的修改？", content: "此操作将放弃未保存修改并重新读取云端内容。请先导出需要保留的内容。", okText: "放弃修改并加载云端", cancelText: "取消", onOk: () => { leaving.current = true; window.location.reload(); } })}>重新加载云端</Button>
+                    <Button danger disabled={saving > 0 || copying} onClick={() => modal.confirm({ title: "放弃当前页面未保存的修改？", content: "此操作将放弃未保存修改并重新读取云端内容。请先导出需要保留的内容。", okText: "放弃修改并加载云端", cancelText: "取消", onOk: () => { leaving.current = true; window.location.reload(); } })}>重新加载云端</Button>
                 </div>
             </div>
         </Modal>

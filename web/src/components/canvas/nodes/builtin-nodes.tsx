@@ -1,4 +1,7 @@
-import { FileText, Group, Image as ImageIcon, Music2, Settings2, Video } from "lucide-react";
+import { DOCUMENT_NODE } from "../../../../../shared/director";
+import { PANORAMA_NODE } from "./panorama";
+import { DIRECTOR_NODE } from "../director-desk/node";
+import { Code2, FileText, Globe, Group, Image as ImageIcon, Music2, Settings2, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -35,5 +38,18 @@ let registered = false;
 export function registerBuiltinNodes() {
     if (registered) return;
     registered = true;
-    registerNodeDefinitions(BUILTIN_DEFINITIONS, "builtin");
+    registerNodeDefinitions([...BUILTIN_DEFINITIONS, {
+        type: DIRECTOR_NODE, title: "3D 导演台", icon: <Video className={iconClass} />,
+        defaultSize: { width: 320, height: 180 }, hidePanel: true,
+    }, {
+        type: PANORAMA_NODE, title: "3D 全景", icon: <Globe className={iconClass} />,
+        defaultSize: { width: 480, height: 240 }, keepAspectRatio: () => true, defaultMetadata: { count: 1 },
+        useBuiltinPanel: { mode: "image", writeBackToSelf: true, promptPrefix: "生成一张 360° × 180° 等距柱状投影全景图，2:1 横幅，左右无缝衔接，完整覆盖天顶与地面。不要添加文字、边框或拼贴。场景：" },
+        resource: node => node.metadata?.content ? { kind: "image", url: node.metadata.content } : null,
+    }, {
+        type: DOCUMENT_NODE, title: "内容渲染", icon: <Code2 className={iconClass} />,
+        defaultSize: { width: 420, height: 300 }, hidePanel: true,
+        defaultMetadata: { format: "markdown" },
+        resource: node => node.metadata?.content ? { kind: "text", text: node.metadata.content } : null,
+    }], "builtin");
 }

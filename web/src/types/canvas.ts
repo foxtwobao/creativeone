@@ -50,6 +50,7 @@ export type CanvasNodeText = {
 };
 
 export type CanvasNodeMetadata = {
+    format?: "markdown" | "html" | "svg";
     generationId?: string;
     generationTaskId?: string;
     content?: string;
@@ -96,6 +97,7 @@ export type CanvasNodeMetadata = {
     videoTaskPath?: "videos" | "contents/generations/tasks";
     videoTaskModel?: string;
     groupId?: string;
+    directorScene?: import("../components/canvas/director-desk/node").DirectorScene;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
 };
 

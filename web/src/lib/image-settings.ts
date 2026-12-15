@@ -1,7 +1,7 @@
 import { imageRatioOf, imageScaleOf, imageSizeFor } from "../../../shared/image-size";
 import i18n from "@/i18n";
 import { IMAGE_DIMENSION_STEP, imageCapabilityError } from "../../../shared/image-models";
-import { modelImageProfileOf, type AiConfig } from "@/stores/use-config-store";
+import { visibleChoices, modelImageProfileOf, type AiConfig } from "@/stores/use-config-store";
 import { resolveRequestSize } from "@/services/api/image-adapters/openai";
 import { inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, parseAspectRatio } from "./media-size";
 
@@ -30,8 +30,8 @@ export function imageSettingsForModel(config: AiConfig, model: string, reference
     const resolutionLocked = Boolean(profile && (profile.fixedResolution || profile.resolutions.length <= 1));
     const resolution = resolutionLocked ? profile?.fixedResolution || profile?.resolutions[0] || "auto" : scale;
     return { profile, size, scale, resolution, resolutionLocked, ratio, quality: config.quality || profile?.defaults.quality || "auto", error, ratioLocked,
-        qualities: (profile?.qualities || []).map(value => imageQualityOptions.find(item => item.value === value) || { value, label: value }),
-        scales: profile?.fixedResolution ? [{ value: profile.fixedResolution, label: profile.fixedResolution === "auto" ? i18n.t("settingsPanels.common.auto") : profile.fixedResolution.toUpperCase() }] : (profile?.resolutions || []).map(value => imageScaleOptions.find(item => item.value === value) || { value, label: value.toUpperCase() }),
+        qualities: visibleChoices(profile?.qualities || [], config.hiddenImageQuality, config.quality || profile?.defaults.quality || "auto").map(value => imageQualityOptions.find(item => item.value === value) || { value, label: value }),
+        scales: profile?.fixedResolution ? [{ value: profile.fixedResolution, label: profile.fixedResolution === "auto" ? i18n.t("settingsPanels.common.auto") : profile.fixedResolution.toUpperCase() }] : visibleChoices(profile?.resolutions || [], config.hiddenImageScale, resolution).map(value => imageScaleOptions.find(item => item.value === value) || { value, label: value.toUpperCase() }),
         ratios: (profile?.ratios || []).map((value) => ({ value, label: value === "auto" ? i18n.t("settingsPanels.common.auto") : value, ...(parseAspectRatio(value) || { width: 0, height: 0 }) })),
     };
 }

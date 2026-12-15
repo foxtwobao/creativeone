@@ -18,3 +18,9 @@ test("an answered question displays the received answer",()=>{
     const entry={threadId:"thread",turnId:"turn",itemId:"item",role:"tool",text:"request_user_input",detail:{result:{answers:{style:"写实"}}}} as AgentEntry;
     expect(toolAction(entry)).toBe("已收到用户补充");
 });
+
+test("折叠工具只汇总实际回执，排队和拒绝不算完成",async()=>{
+    const {toolOutcomes}=await import("./canvas-server-agent-format");
+    const entries=[{createdNodeIds:["a"],reusedNodeIds:["b"]},{browserStatus:"queued"},{declined:true,taskIds:["c"]},{error:"failed"}];
+    expect(toolOutcomes(entries.map(result=>({detail:{result}} as AgentEntry)))).toBe("1 个新节点 · 1 个复用节点 · 1 待浏览器处理 · 1 已拒绝 · 1 未完成");
+});

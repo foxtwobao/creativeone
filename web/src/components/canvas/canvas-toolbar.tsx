@@ -1,3 +1,7 @@
+import { useInterfaceStore } from "@/stores/use-interface-store";
+import { DOCUMENT_NODE } from "../../../../shared/director";
+import { PANORAMA_NODE } from "./nodes/panorama";
+import { DIRECTOR_NODE } from "./director-desk/node";
 import { features } from "@/constant/features";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -69,7 +73,8 @@ export function CanvasToolbar({
     const [extPanelX, setExtPanelX] = useState(0);
     // Keep extension plugin nodes synchronized with registry changes.
     useNodeRegistryVersion();
-    const extensionDefs = (features.canvasPlugins ? listNodeDefinitions() : []).filter((def) => def.showInCreateMenu !== false && getNodePluginId(def.type) !== "builtin");
+    const hidden = useInterfaceStore(state => state.hidden);
+    const extensionDefs = listNodeDefinitions().filter(def => ([DIRECTOR_NODE, PANORAMA_NODE, DOCUMENT_NODE].includes(def.type) && !hidden.includes(def.type)) || (features.canvasPlugins && def.showInCreateMenu !== false && getNodePluginId(def.type) !== "builtin"));
     const dockStyle = { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item, boxShadow: colorTheme === "dark" ? "0 18px 45px rgba(0,0,0,.32)" : "0 16px 40px rgba(28,25,23,.12)" };
     const hoverStyle = { background: theme.toolbar.itemHover, color: theme.toolbar.activeText };
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
@@ -89,7 +94,7 @@ export function CanvasToolbar({
     }, [extensionsOpen, appearanceOpen]);
 
     return (
-        <div ref={rootRef} className="pointer-events-none absolute inset-x-3 bottom-4 z-50 flex justify-center">
+        <div ref={rootRef} data-canvas-bottom-toolbar className="pointer-events-none absolute inset-x-3 bottom-4 z-50 flex justify-center">
             {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
             <div ref={wrapRef} className="thin-scrollbar pointer-events-auto flex h-14 max-w-full items-center gap-1 overflow-x-auto rounded-xl border px-2 shadow-lg backdrop-blur [&>*]:shrink-0" style={dockStyle}>
                 <ToolbarButton id={`tool-${canvasTool}`} label={t(`canvas.toolbar.${canvasTool}`)} active hovered={hovered} activeStyle={activeStyle} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={() => onCanvasToolChange(canvasTool === "select" ? "pan" : "select")}>
@@ -196,7 +201,7 @@ export function CanvasToolbar({
                                     setExtensionsOpen(false);
                                 }}
                             >
-                                <span className="grid size-7 shrink-0 place-items-center rounded-md text-base" style={{ background: theme.toolbar.itemHover }}>
+                                <span className="grid size-7 shrink-0 place-items-center text-base">
                                     {def.icon}
                                 </span>
                                 <span className="min-w-0 flex-1 truncate">{def.title}</span>

@@ -132,7 +132,7 @@ export async function collectDeletedFiles(userId: string, candidates: string[] =
     const deleted = await transaction(async (client) => {
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
         await client.query("UPDATE files SET delete_requested=true WHERE user_id=$1 AND key=ANY($2::text[])", [userId, candidates]);
-        const documents = await client.query("SELECT value FROM documents WHERE user_id=$1 AND NOT deleted UNION ALL SELECT jsonb_build_object('nodes',nodes,'connections',connections,'chatSessions',chat_sessions) AS value FROM canvas_projects WHERE user_id=$1 AND deleted_at IS NULL UNION ALL SELECT c.inverse AS value FROM canvas_project_commands c JOIN canvas_projects p ON p.id=c.project_id WHERE p.user_id=$1 AND p.deleted_at IS NULL AND c.inverse IS NOT NULL UNION ALL SELECT result AS value FROM generation_tasks WHERE user_id=$1 AND result IS NOT NULL AND NOT (hidden_from_works AND hidden_from_history) UNION ALL SELECT request AS value FROM generation_tasks WHERE user_id=$1 AND request IS NOT NULL AND NOT (hidden_from_works AND hidden_from_history) UNION ALL SELECT input AS value FROM agent_runs WHERE user_id=$1 UNION ALL SELECT context AS value FROM agent_runs WHERE user_id=$1 UNION ALL SELECT a.result AS value FROM agent_tool_receipts a JOIN agent_runs r ON r.id=a.run_id WHERE r.user_id=$1", [userId]);
+        const documents = await client.query("SELECT value FROM documents WHERE user_id=$1 AND NOT deleted UNION ALL SELECT jsonb_build_object('nodes',nodes,'connections',connections,'chatSessions',chat_sessions) AS value FROM canvas_projects WHERE user_id=$1 AND deleted_at IS NULL UNION ALL SELECT c.inverse AS value FROM canvas_project_commands c JOIN canvas_projects p ON p.id=c.project_id WHERE p.user_id=$1 AND p.deleted_at IS NULL AND c.inverse IS NOT NULL UNION ALL SELECT result AS value FROM generation_tasks WHERE user_id=$1 AND result IS NOT NULL AND NOT (hidden_from_works AND hidden_from_history) UNION ALL SELECT request AS value FROM generation_tasks WHERE user_id=$1 AND request IS NOT NULL AND NOT (hidden_from_works AND hidden_from_history) UNION ALL SELECT h.snapshot->'files' AS value FROM creation_handoffs h JOIN agent_threads t ON t.id=h.thread_id JOIN canvas_projects p ON p.id=t.project_id WHERE h.user_id=$1 AND p.deleted_at IS NULL UNION ALL SELECT input AS value FROM agent_runs WHERE user_id=$1 UNION ALL SELECT context AS value FROM agent_runs WHERE user_id=$1 UNION ALL SELECT a.result AS value FROM agent_tool_receipts a JOIN agent_runs r ON r.id=a.run_id WHERE r.user_id=$1", [userId]);
         const references = new Set<string>();
         for (const row of documents.rows) fileReferences(row.value, references);
         const { rows } = await client.query("DELETE FROM files WHERE user_id=$1 AND (delete_requested OR key=ANY($3::text[])) AND NOT (key=ANY($2::text[])) RETURNING disk_id", [userId, [...references], candidates]);
@@ -144,13 +144,19 @@ export async function collectDeletedFiles(userId: string, candidates: string[] =
     }
 }
 export const storageRouter = Router();
-storageRouter.post("/files/canvas-import", multer({ storage: multer.memoryStorage(), limits: { fileSize: env.MAX_MEDIA_BYTES } }).single("file"), async (req, res) => {
+storageRouter.post(["/files/canvas-import","/files/archive"], multer({ storage: multer.memoryStorage(), limits: { fileSize: env.MAX_MEDIA_BYTES } }).single("file"), async (req, res) => {
     if (!req.file || !/^(image|video|audio)\//.test(req.file.mimetype)) throw new HttpError(415, "UNSUPPORTED_MEDIA");
     if (req.file.mimetype.startsWith("audio/")) req.file.mimetype = (await audioFileType(req.file.buffer)).mimeType;
     const image = req.file.mimetype.startsWith("image/");
     if (image) {
         const metadata = await sharp(req.file.buffer).metadata().catch(() => null);
         if (!metadata?.width || !metadata.height) throw new HttpError(400, "INVALID_CANVAS_ARCHIVE");
+    }
+    if (req.path === "/files/archive") {
+        const input = z.object({ title: z.string().trim().min(1), source: z.enum(["导入","参考素材","画布上传","视频截帧"]), folder: z.uuid().optional() }).parse(req.body);
+        if (image) assertReferenceImageSize(req.file.size);
+        const result = await archiveUpload(res.locals.user.id, req.file, input);
+        return res.status(result.reused ? 200 : 201).json(result);
     }
     const key = `${image ? "image" : "file"}:${randomUUID()}`;
     const url = await saveFile(res.locals.user.id, image ? "image_files" : "media_files", key, req.file.buffer, req.file.mimetype);
@@ -192,7 +198,7 @@ const assetInput = z.discriminatedUnion("kind", [
     assetFields.extend({ kind: z.literal("text"), data: z.object({ content: z.string() }) }).strict(),
     assetFields.extend({ kind: z.literal("image"), data: z.object({ ...mediaFields, dataUrl: z.string() }) }).strict(),
     assetFields.extend({ kind: z.literal("audio"), data: z.object({ ...mediaFields, url: z.string(), durationMs: z.number().optional() }) }).strict(),
-    assetFields.extend({ kind: z.literal("video"), data: z.object({ ...mediaFields, url: z.string() }) }).strict(),
+    assetFields.extend({ kind: z.literal("video"), data: z.object({ ...mediaFields, url: z.string(), durationMs:z.number().optional() }) }).strict(),
 ]);
 type SavedAsset = z.infer<typeof assetInput> & { id: string; createdAt: string; updatedAt: string };
 export async function readAssets(userId: string, client: Pick<typeof db, "query"> = db): Promise<SavedAsset[]> {
@@ -204,13 +210,86 @@ export async function readAssets(userId: string, client: Pick<typeof db, "query"
         return asset.kind === "image" ? { ...asset, data: { ...asset.data, dataUrl: url } } : { ...asset, data: { ...asset.data, url } };
     });
 }
+// File identity and the asset list are scoped to the account. Concurrent uploads of
+// the same original reuse its asset without renaming it or moving it to another folder.
+async function archiveUpload(user:string,file:Express.Multer.File,input:{title:string;source:string;folder?:string}) {
+    const image=file.mimetype.startsWith("image/");
+    const ns=image?"image_files":"media_files";
+    const digest=createHash("sha256").update(file.buffer).digest("hex");
+    return transaction(async client=>{
+        await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[user]);
+        if(input.folder && !(await client.query("SELECT 1 FROM work_folders WHERE user_id=$1 AND id=$2",[user,input.folder])).rowCount)
+            throw new HttpError(404,"FOLDER_NOT_FOUND");
+        const matches=await client.query("SELECT key FROM files WHERE user_id=$1 AND namespace=$2 AND digest=$3 AND split_part(mime_type,'/',1)=$4",
+            [user,ns,digest,file.mimetype.split("/")[0]]);
+        const keys=new Set(matches.rows.map(row=>row.key));
+        const assets=await readAssets(user,client);
+        const existing=assets.find(a=>a.kind!=="text" && a.data.storageKey && keys.has(a.data.storageKey));
+        if(existing && existing.kind!=="text")return {asset:existing,reused:true};
+        const key=`${image?"image":"file"}:${randomUUID()}`;
+        const url=await saveFile(user,ns,key,file.buffer,file.mimetype,client);
+        const info=await storedFileInfo(user,url,client);
+        const data=assetInput.parse({title:input.title,source:input.source,coverUrl:"",tags:[],
+            kind:file.mimetype.split("/")[0],data:image?{...info,dataUrl:url}:info});
+        const now=new Date().toISOString(),asset={...data,id:randomUUID(),createdAt:now,updatedAt:now};
+        await writeAssets(user,[asset,...assets],client);
+        if(input.folder)await client.query("INSERT INTO work_locations(user_id,work_id,folder_id) VALUES ($1,$2,$3)",[user,"asset:"+asset.id,input.folder]);
+        return {asset,reused:false};
+    });
+}
+
+async function writeAssets(user:string,assets:SavedAsset[],client:Pick<typeof db,"query">){
+    await client.query(`INSERT INTO documents(user_id,namespace,key,value) VALUES($1,'app_state',$2,$3)
+        ON CONFLICT(user_id,namespace,key) DO UPDATE SET value=EXCLUDED.value,revision=documents.revision+1,deleted=false,updated_at=now()`,
+        [user,assetKey,JSON.stringify(JSON.stringify({state:{assets},version:0}))]);
+}
+// Project only file references from account-owned documents. No original media, prompts or tool payloads leave the service.
+storageRouter.get("/storage-usage",async(_req,res)=>{
+    const user=res.locals.user.id;
+    const {rows}=await db.query("SELECT namespace,key,mime_type,bytes FROM files WHERE user_id=$1 ORDER BY bytes DESC,key",[user]);
+    const files=rows.map(row=>({key:row.key,url:fileUrl(row.namespace,encodeURIComponent(row.key)),mimeType:row.mime_type,bytes:Number(row.bytes),
+        locations:new Map<string,{kind:string;title:string;to:string}>()}));
+    const index=new Map(files.map(file=>[file.key,file]));
+    const add=(key:string,kind:string,title:string,to:string)=>index.get(key)?.locations.set(to.split("&type=")[0],{kind,title,to});
+    const sources=await db.query(`WITH sources AS (
+        SELECT '画布' AS kind,p.title,'/canvas/'||p.id AS path,p.nodes AS data
+        FROM canvas_projects p WHERE p.user_id=$1 AND p.deleted_at IS NULL
+        UNION ALL
+        SELECT '创作对话',coalesce(s.title,t.title,nullif(g.title,''),left(g.request->>'user_prompt',64),'创作记录'),
+            '/create?session='||g.creation_session_id||'&type='||g.capability,jsonb_build_array(g.request,g.result)
+        FROM generation_tasks g LEFT JOIN creation_sessions s ON s.id=g.creation_session_id AND s.user_id=g.user_id
+        LEFT JOIN agent_threads t ON t.id=s.thread_id AND t.user_id=$1
+        WHERE g.user_id=$1 AND g.creation_session_id IS NOT NULL AND NOT g.hidden_from_history AND NOT coalesce(s.archived,false)
+        UNION ALL
+        SELECT CASE WHEN s.id IS NULL THEN '画布助手' ELSE '创作对话' END,coalesce(s.title,t.title),
+            CASE WHEN s.id IS NULL THEN '/canvas/'||p.id||'?thread='||t.id ELSE '/create?session='||s.id||'&type=agent' END,
+            source.data
+        FROM agent_threads t JOIN canvas_projects p ON p.id=t.project_id AND p.user_id=$1 AND p.deleted_at IS NULL
+        LEFT JOIN creation_sessions s ON s.thread_id=t.id AND s.user_id=$1
+        CROSS JOIN LATERAL (
+            SELECT r.input->'attachments' AS data FROM agent_runs r WHERE r.thread_id=t.id AND r.user_id=$1
+            UNION ALL SELECT h.snapshot->'files' FROM creation_handoffs h WHERE h.thread_id=t.id AND h.user_id=$1
+            UNION ALL SELECT a.result FROM agent_tool_receipts a JOIN agent_runs r ON r.id=a.run_id WHERE r.thread_id=t.id AND r.user_id=$1
+        ) source WHERE t.user_id=$1 AND NOT coalesce(s.archived,false)
+    ) SELECT kind,title,path,jsonb_path_query_array(data,'$.**.storageKey') AS keys,
+        jsonb_path_query_array(data,'$.**.references[*]') AS refs,
+        jsonb_path_query_array(data,'$.** ? (@.type() == "string" && @ starts with "/api/files/")') AS urls
+        FROM sources WHERE data IS NOT NULL`,[user]);
+    for(const source of sources.rows){
+        const keys=fileReferences({references:source.refs,urls:source.urls},new Set<string>(source.keys));
+        for(const key of keys)add(key,source.kind,source.title,source.path);
+    }
+    for(const asset of await readAssets(user))if(asset.kind!=="text" && asset.data.storageKey)
+        add(asset.data.storageKey,"素材",asset.title,"/assets");
+    res.json({files:files.map(file=>({...file,locations:[...file.locations.values()]}))});
+});
 export async function addTextOrImageAsset(userId:string,value:unknown,client:Pick<typeof db,"query">) {
     const data=assetInput.parse(value);
     if (!["text","image"].includes(data.kind)) throw new HttpError(400,"INVALID_FILE_REFERENCE");
     await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[userId]);
     for (const reference of fileReferences(data)) if (!(await client.query("SELECT 1 FROM files WHERE user_id=$1 AND key=$2",[userId,reference])).rowCount) throw new HttpError(409,"FILE_NOT_SYNCED");
     const now=new Date().toISOString(),asset={...data,id:randomUUID(),createdAt:now,updatedAt:now},assets=[asset,...await readAssets(userId,client)];
-    await client.query("INSERT INTO documents(user_id,namespace,key,value) VALUES($1,'app_state',$2,$3) ON CONFLICT(user_id,namespace,key) DO UPDATE SET value=EXCLUDED.value,revision=documents.revision+1,deleted=false,updated_at=now()",[userId,assetKey,JSON.stringify(JSON.stringify({state:{assets},version:0}))]);
+    await writeAssets(userId,assets,client);
     return asset;
 }
 storageRouter.get("/assets", async (_req, res) => res.json({ assets: await readAssets(res.locals.user.id) }));
@@ -253,9 +332,7 @@ storageRouter.all(["/assets", "/assets/:id"], async (req, res, next) => {
             saved = { ...data, id: previous?.id || randomUUID(), createdAt: previous?.createdAt || now, updatedAt: now };
             if (req.method === "POST") assets.unshift(saved); else { removed = [...fileReferences(previous)].filter((key) => !fileReferences(saved).has(key)); assets[index] = saved; }
         }
-        await client.query(`INSERT INTO documents(user_id,namespace,key,value) VALUES($1,'app_state',$2,$3)
-            ON CONFLICT(user_id,namespace,key) DO UPDATE SET value=EXCLUDED.value,revision=documents.revision+1,deleted=false,updated_at=now()`,
-            [userId, assetKey, JSON.stringify(JSON.stringify({ state: { assets }, version: 0 }))]);
+        await writeAssets(userId,assets,client);
         return saved;
     });
     if (req.method === "DELETE") res.status(204).end(); else res.status(req.method === "POST" ? 201 : 200).json({ asset });

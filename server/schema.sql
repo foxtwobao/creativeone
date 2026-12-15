@@ -146,6 +146,10 @@ ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS upstream_error jsonb;
 ALTER TABLE channels ADD COLUMN IF NOT EXISTS audio_types jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS title text;
 ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS submission_id uuid;
+ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS creation_session_id uuid;
+ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS creation_turn_id uuid;
+ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS creation_slot integer;
+CREATE UNIQUE INDEX IF NOT EXISTS generation_tasks_creation_slot ON generation_tasks(user_id,creation_session_id,creation_turn_id,creation_slot) WHERE creation_session_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS generation_tasks_audio_submission ON generation_tasks(user_id,submission_id) WHERE capability='audio' AND submission_id IS NOT NULL;
 
 -- Agent execution has one authority: these checkpoints and transaction receipts.
@@ -155,6 +159,26 @@ CREATE TABLE IF NOT EXISTS agent_threads (
     title text NOT NULL, active_run_id uuid, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS agent_threads_owner ON agent_threads(user_id,project_id,updated_at DESC);
+CREATE TABLE IF NOT EXISTS work_folders (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id uuid NOT NULL, parent_id uuid, title text NOT NULL, PRIMARY KEY(user_id,id),
+    FOREIGN KEY(user_id,parent_id) REFERENCES work_folders(user_id,id)
+);
+CREATE TABLE IF NOT EXISTS work_locations (
+    user_id uuid NOT NULL, work_id text NOT NULL, folder_id uuid NOT NULL, PRIMARY KEY(user_id,work_id),
+    FOREIGN KEY(user_id,folder_id) REFERENCES work_folders(user_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS creation_sessions (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, id uuid NOT NULL,
+    title text, thread_id uuid UNIQUE REFERENCES agent_threads(id) ON DELETE SET NULL,
+    archived boolean NOT NULL DEFAULT false, PRIMARY KEY(user_id,id)
+);
+CREATE TABLE IF NOT EXISTS creation_handoffs (
+    user_id uuid NOT NULL, session_id uuid NOT NULL, PRIMARY KEY(user_id,session_id),
+    FOREIGN KEY(user_id,session_id) REFERENCES creation_sessions(user_id,id) ON DELETE CASCADE,
+    thread_id uuid NOT NULL UNIQUE REFERENCES agent_threads(id) ON DELETE CASCADE,
+    snapshot jsonb NOT NULL, delivered_sequence bigint NOT NULL DEFAULT 0, pending boolean NOT NULL DEFAULT true
+);
 CREATE TABLE IF NOT EXISTS agent_runs (
     id uuid PRIMARY KEY, thread_id uuid NOT NULL REFERENCES agent_threads(id) ON DELETE CASCADE,
     user_id uuid NOT NULL REFERENCES users(id), submission_id uuid NOT NULL,
@@ -175,6 +199,15 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     request jsonb NOT NULL, decision jsonb, usage jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(run_id,step)
 );
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS responded_at timestamptz;
+ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS completed_at timestamptz;
+CREATE OR REPLACE FUNCTION record_task_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.completed_at := CASE WHEN NEW.status IN ('succeeded','failed') THEN clock_timestamp() END;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER generation_task_completion BEFORE UPDATE OF status ON generation_tasks
+    FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION record_task_completion();
 CREATE TABLE IF NOT EXISTS agent_items (
     thread_id uuid NOT NULL REFERENCES agent_threads(id) ON DELETE CASCADE,
     turn_id uuid NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE, item_id uuid PRIMARY KEY,
@@ -217,6 +250,7 @@ ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS context_checkpoint jsonb NOT NUL
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS context_anchor integer NOT NULL DEFAULT 0;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS input_token_ratio double precision NOT NULL DEFAULT 1;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS pi_needs_compaction boolean NOT NULL DEFAULT false;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS pi_context_usage jsonb;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS pi_context_recovered boolean NOT NULL DEFAULT false;
 ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'decision' CHECK(kind IN ('decision','compaction'));
 

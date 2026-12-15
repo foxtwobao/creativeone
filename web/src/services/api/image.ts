@@ -1,3 +1,4 @@
+import type { CreationContext } from "./creation-sessions";
 import { canvasImageReferencePrompt } from "../../../../shared/canvas-request";
 import { canvasGenerationResult } from "./canvas";
 import axios from "axios";
@@ -103,7 +104,7 @@ type GeminiPayload = {
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
 export type CanvasGenerationContext = { projectId: string; nodeId: string; generationId: string; outputId?: string; outputIndex?: number };
-type RequestOptions = { signal?: AbortSignal; canvasContext?: CanvasGenerationContext };
+type RequestOptions = { signal?: AbortSignal; canvasContext?: CanvasGenerationContext; creation?: CreationContext };
 
 // 与 image-storage 的下载超时保持一致，避免接口挂起时节点一直停在生成中。
 const IMAGE_REQUEST_TIMEOUT_MS = 10 * 60_000;
@@ -644,7 +645,7 @@ async function requestModelImages(config: ReturnType<typeof resolveModelRequestC
         ? bananaImageBody(config.model, requestPrompt, config.size, count, images, profile)
         : grokImageBody(config.model, requestPrompt, config.size, config.quality, count, images, profile);
     const endpoint = family === "banana" || !images.length ? "/images/generations" : "/images/edits";
-    const response = await axios.post<ImageApiResponse>(aiApiUrl(config, endpoint), { ...body, user_prompt: userPrompt, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) }, {
+    const response = await axios.post<ImageApiResponse>(aiApiUrl(config, endpoint), { ...body, user_prompt: userPrompt, creation_context: options?.creation, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) }, {
         headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS,
     });
     return parseImagePayload(await canvasGenerationResult(response.data, options?.signal));
@@ -700,7 +701,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 user_prompt: prompt,
                 n,
                 ...params,
-                ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}),
+                creation_context: options?.creation, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}),
             },
             {
                 headers: aiHeaders(requestConfig, "application/json"),
@@ -715,14 +716,14 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     }
 }
 
-export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
+export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions & { editPrompt?: string }) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     if (requestConfig.apiFormat !== "gemini") {
         const settings = imageSettingsForModel(config, config.model || config.imageModel, references.length);
         if (settings.error) throw new Error(settings.error);
     }
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const requestPrompt = options?.canvasContext ? canvasImageReferencePrompt(prompt, references.length) : buildImageReferencePromptText(prompt, references);
+    const requestPrompt = options?.canvasContext ? canvasImageReferencePrompt(prompt, references.length) : buildImageReferencePromptText(options?.editPrompt ?? prompt, references);
     const script = resolveModelScript(config, config.model || config.imageModel);
     if (options?.canvasContext && (script || requestConfig.apiFormat === "gemini")) throw new Error("画布生成仅支持后台配置的图片调用类型，暂不支持脚本与直连协议。");
     if (script) {
@@ -760,7 +761,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
 
     const imageReferences = await Promise.all(references.map((image) => imageToDataUrl(image, options)));
     const params = openAiImageParams(requestConfig);
-    const editBody = { model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), user_prompt: prompt, n, ...params, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}), image_references: imageReferences };
+    const editBody = { model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), user_prompt: prompt, n, ...params, creation_context: options?.creation, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}), image_references: imageReferences };
 
     try {
         const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), editBody, { headers: aiHeaders(requestConfig, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS });

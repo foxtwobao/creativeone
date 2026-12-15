@@ -107,9 +107,14 @@ test("audio permission accepts business inputs only and cannot open text endpoin
     assert.equal((await call("/admin/channels/audio", "PUT", { models: ["suno"], default_model: "suno", enabled: true }, admin)).status, 400);
 });
 test("concurrent identical submissions are accepted once and conflicting content is rejected", async () => {
-    const body = request();
+    const sessionId = randomUUID();
+    const body = { ...request(), creation_context: { sessionId, turnId: randomUUID(), slot: 0 } };
     const [first, second] = await Promise.all([submit(body), submit(body)]);
     assert.equal(first, second);
+    const entries = (await (await call("/creation-sessions/" + sessionId)).json() as any).entries;
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].prompt, "钢琴");
+    assert.equal(entries[0].request.creation_context, undefined);
     assert.equal((await call(`/ai/${channel}/v1/chat/completions`, "POST", { ...body, title: "变更" })).status, 409);
     assert.equal((await (await call(`/audio/submissions/${body.submission_id}`)).json() as any).canvasTaskId, first);
     assert.equal((await call(`/audio/submissions/${body.submission_id}`, "GET", undefined, bob)).status, 404);
@@ -126,6 +131,17 @@ test("concurrent identical submissions are accepted once and conflicting content
     assert.ok(downloads.includes("https://tokenone.test/audio/a.m4a?sig=a&x=1"));
     assert.deepEqual(upstream.at(-1), { model: "suno", messages: [{ role: "user", content: "钢琴" }], stream: false });
     assert.equal(taskMedia(saved).length, 2);
+    const again={regenerate_from:first,creation_context:{sessionId,turnId:randomUUID(),slot:0}};
+    const repeat=await submit(again);
+    assert.notEqual(repeat,first);
+    assert.equal(await submit(again),repeat);
+    assert.deepEqual((await task(repeat)).request,saved.request);
+    await executeMediaTask(repeat);
+    assert.equal(upstream.length,count+2);
+    const archive=await call("/works/export","POST",{works:["task:"+first]});
+    assert.equal(archive.status,200);
+    const {unzipSync}=await import("fflate");
+    assert.equal(Object.keys(unzipSync(new Uint8Array(await archive.arrayBuffer()))).length,2);
     assert.equal((await call(`/tasks/${first}`, "GET", undefined, bob)).status, 404);
     assert.equal((await call(saved.result.audios[0].file.url.slice(4), "GET", undefined, bob)).status, 404);
     assert.ok(!(await (await call(`/tasks/${first}`)).text()).includes("sk-private"));
@@ -288,6 +304,10 @@ test("uploaded audio uses the shared owned media path", async () => {
     assert.equal(upload.status, 201);
     const file = await upload.json();
     assert.equal((await call("/assets", "POST", { kind: "audio", title: "上传", coverUrl: "", tags: [], data: file })).status, 201);
+    form.append("source","导入");form.append("title","重复的音频");
+    const repeated=await realFetch(base+"/api/files/archive",{method:"POST",headers:{Cookie:"creativeone="+alice,Origin:"http://localhost:3001","X-CSRF-Token":"csrf-"+alice},body:form});
+    assert.equal(repeated.status,200);
+    assert.equal((await repeated.json() as any).asset.title,"上传");
     const all = await (await call("/works?view=works&kind=audio&audioCategory=all&pageSize=100")).json() as any;
     const music = await (await call("/works?view=works&kind=audio&audioCategory=music&pageSize=100")).json() as any;
     const speech = await (await call("/works?view=works&kind=audio&audioCategory=speech&pageSize=100")).json() as any;
