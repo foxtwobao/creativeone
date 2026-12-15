@@ -5,8 +5,9 @@ export type AgentThread = {
     handoff?:{sessionId?:string;title:string;works:number;references:number;brief?:{brief?:string;approvedPlan?:string};plan?:Array<{title:string;status:string}>};
     id:string;projectId:string;title:string;activeRunId:string|null;creativeState:any;runs:AgentRun[];items:Array<{threadId:string;turnId:string;itemId:string;createdAt?:string;role:string;text:string;detail?:any}>};
 export type AgentAttachment={kind:"text";title:string;text:string}|{kind:"image"|"video"|"audio";title:string;url:string};
-export type AgentSubmission = {contextWindow?:number;confirmCompression?:boolean;effort?:string;style?:string;submissionId:string;goal:string;selectedNodeIds:string[];model:string;baseRevision:number;baseGenerationRevision:number;skillIds?:string[];attachments?:AgentAttachment[];clientId?:string};
-export type AgentAvailability={context?:{minimum:number;maximum:number;reserve:number};enabled:boolean;models:string[];imageModels:string[];inputCharacters:number;pollIntervalMs?:number};
+export type AgentSubmission = {contextWindow?:number;effort?:string;style?:string;submissionId:string;goal:string;selectedNodeIds:string[];model:string;baseRevision:number;baseGenerationRevision:number;skillIds?:string[];attachments?:AgentAttachment[];clientId?:string};
+type ContextRange={minimum:number;maximum:number;recommended:number;reserve:number};
+export type AgentAvailability={context?:ContextRange;modelContexts?:Record<string,ContextRange>;enabled:boolean;models:string[];imageModels:string[];inputCharacters:number;pollIntervalMs?:number};
 export const getAgentConfig=(signal?:AbortSignal) => cloudApi<AgentAvailability>("/agent/config",{signal});
 export const creationHistory = {
     queryKey: ["creation-threads"],

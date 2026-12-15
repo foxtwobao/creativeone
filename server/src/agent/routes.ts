@@ -1,3 +1,4 @@
+import { contextRange } from "../../../shared/agent-settings.js";
 import { Router } from "express";
 import { requireAdmin } from "../auth.js";
 import { randomUUID } from "node:crypto";
@@ -23,7 +24,6 @@ import { assertCanvasManifest } from "./canvas-edit.js";
 const attachmentSchema=z.discriminatedUnion("kind",[z.object({kind:z.literal("text"),title:z.string(),text:z.string()}).strict(),z.object({kind:z.enum(["image","video","audio"]),title:z.string(),url:z.string()}).strict()]);
 export const runInputSchema=z.object({
     contextWindow:z.number().int().positive().optional(),
-    confirmCompression:z.boolean().optional(),
     effort:z.enum(["low","medium","high","xhigh"]).optional(),
     style:z.string().trim().optional(),
     submissionId:z.uuid(),goal:z.string().trim().min(1),selectedNodeIds:z.array(z.string().min(1)),model:z.string().min(1),baseRevision:z.number().int().positive(),baseGenerationRevision:z.number().int().nonnegative(),skillIds:z.array(z.string().min(1)).optional(),attachments:z.array(attachmentSchema).optional(),clientId:z.uuid().optional()}).strict();
@@ -69,12 +69,13 @@ export async function acceptRun(userId:string,threadId:string,value:unknown) {
                 !(await client.query("SELECT 1 FROM agent_pi_sessions WHERE thread_id=$1",[threadId])).rowCount)
                 throw new HttpError(409,"AGENT_WAIT_CHANGED");
         }
-        const window=input.compactAfter ? previous.input.contextWindow : input.contextWindow;
-        if(window!==undefined){
-            const trigger=window-limits.summaryTokens;
-            if(trigger>limits.contextTokens || trigger<=limits.recentContextTokens+limits.summaryTokens)
-                throw new HttpError(400,"AGENT_CONTEXT_WINDOW_INVALID");
-            limits.contextTokens=trigger;
+        const range=contextRange(limits,verified);
+        const window=(input.compactAfter ? previous.input.contextWindow : input.contextWindow)??range.recommended;
+        if(window<range.minimum || window>range.maximum)throw new HttpError(400,"AGENT_CONTEXT_WINDOW_INVALID");
+        limits.contextTokens=window-range.reserve;
+        if(verified.maxOutputTokens){
+            limits.summaryTokens=Math.min(limits.summaryTokens,verified.maxOutputTokens);
+            limits.outputTokens=Math.min(limits.outputTokens??verified.maxOutputTokens,verified.maxOutputTokens);
         }
         if(previous&&previous.storage_version!==AGENT_STORAGE_VERSION)throw new HttpError(409,"AGENT_STORAGE_VERSION");
         const context:unknown[]=[],anchor=0,checkpoint=emptyCheckpoint;
@@ -195,7 +196,7 @@ export async function inputRun(userId:string,id:string,value:unknown) {
         else if (input.action === "refresh" && type === "conflict") {
             const project=await findCanvasProject(userId,run.project_id,client,true);
             await refreshSources(client,run,project,true,input.text || "");
-        } else if (input.action === "retry_compaction" && ["compaction_failed","context_limit","confirm_compression"].includes(type)) {
+        } else if (input.action === "retry_compaction" && ["compaction_failed","context_limit"].includes(type)) {
             await client.query("UPDATE agent_runs SET pi_needs_compaction=true WHERE id=$1",[id]);
         } else if (input.action === "retry_authorization" && type === "authorization") {
             // No dispatched request is retried; requesting checkpoints recover as unknown.
@@ -214,7 +215,7 @@ export async function inputRun(userId:string,id:string,value:unknown) {
             await item(client,run,"user","查询或恢复原生成任务，不重新生成。");
             return;
         } else throw new HttpError(409,"AGENT_WAIT_CHANGED");
-        if(!run.input.compactAfter && type!=="confirm_compression")await item(client,run,"user",input.text || (input.action === "reply" && input.answers ? run.wait.questions.map((question:any)=>`${question.question}：${input.answers![question.id]}`).join("\n") : "") || ({continue_budget:"继续下一段推理预算",refresh:"使用当前画布重新决策",retry_authorization:authorizationPause(run.wait?.code).recovery === "service" ? "重新检查模型服务" : "重新检查授权",retry_compaction:"明确重试历史压缩",correct_tool_arguments:"修正工具参数并继续原运行"} as Record<string,string>)[input.action] || "已补充信息",{action:input.action,waitVersion:input.waitVersion,answers:input.answers});
+        if(!run.input.compactAfter && input.action!=="retry_compaction")await item(client,run,"user",input.text || (input.action === "reply" && input.answers ? run.wait.questions.map((question:any)=>`${question.question}：${input.answers![question.id]}`).join("\n") : "") || ({continue_budget:"继续下一段推理预算",refresh:"使用当前画布重新决策",retry_authorization:authorizationPause(run.wait?.code).recovery === "service" ? "重新检查模型服务" : "重新检查授权",retry_compaction:"明确重试历史压缩",correct_tool_arguments:"修正工具参数并继续原运行"} as Record<string,string>)[input.action] || "已补充信息",{action:input.action,waitVersion:input.waitVersion,answers:input.answers});
         await setState(client,run,"queued");
     });
 }
@@ -235,7 +236,7 @@ agentRouter.post("/agent/skills",async (req,res) => {await enabled();res.status(
 agentRouter.patch("/agent/skills/:id",async (req,res) => {await enabled();res.json({skill:await transaction(client => saveSkill(client,res.locals.user.id,req.body,requireUuid(req.params.id)))});});
 agentRouter.delete("/agent/skills/:id",async (req,res) => {await enabled();const input=z.object({version:z.number().int().positive()}).strict().parse(req.body);await transaction(client => deleteSkill(client,res.locals.user.id,requireUuid(req.params.id),input.version));res.json({ok:true});});
 
-agentRouter.get("/agent/config",async(_req,res) => {const config=await readAgentConfig();res.json({enabled:config.enabled,protocolVersion:AGENT_PROTOCOL_VERSION,models:config.verifiedModels.map(entry=>entry.model),imageModels:config.verifiedModels.filter(entry=>entry.imageInput).map(entry=>entry.model),context:{maximum:config.contextTokens+config.summaryTokens,minimum:config.recentContextTokens+2*config.summaryTokens+1,reserve:config.summaryTokens},inputCharacters:config.inputCharacters,pollIntervalMs:config.pollIntervalMs});});
+agentRouter.get("/agent/config",async(_req,res) => {const config=await readAgentConfig();res.json({enabled:config.enabled,protocolVersion:AGENT_PROTOCOL_VERSION,models:config.verifiedModels.map(entry=>entry.model),imageModels:config.verifiedModels.filter(entry=>entry.imageInput).map(entry=>entry.model),context:contextRange(config),modelContexts:Object.fromEntries(config.verifiedModels.map(m=>[m.model,contextRange(config,m)])),inputCharacters:config.inputCharacters,pollIntervalMs:config.pollIntervalMs});});
 agentRouter.get("/admin/agent",requireAdmin,async(_req,res)=>res.json({settings:await readAgentSettings()}));
 agentRouter.put("/admin/agent",requireAdmin,async(req,res)=>res.json({settings:await saveAgentSettings(req.body)}));
 agentRouter.get("/agent/ui-actions/:clientId",async(req,res)=>res.json({active:Boolean((await db.query("SELECT 1 FROM agent_runs WHERE user_id=$1 AND input->>'clientId'=$2 AND status IN ('queued','running','waiting_tasks','waiting_confirmation','waiting_input') LIMIT 1",[res.locals.user.id,requireUuid(req.params.clientId)])).rowCount),actions:(await db.query("SELECT id,payload FROM agent_ui_actions WHERE user_id=$1 AND client_id=$2 AND NOT acknowledged ORDER BY created_at,id",[res.locals.user.id,requireUuid(req.params.clientId)])).rows}));

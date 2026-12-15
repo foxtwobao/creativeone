@@ -30,3 +30,16 @@ export function fetchUsageDetails(start:string,end:string,row:UsageRow,signal:Ab
     params.set("model",row.model);params.set("kind",row.kind);
     return cloudApi<{rows:{id:string;status:string;createdAt:string;prompt?:string;response?:string;seconds:number|null;tokens:number|null}[]}>("/usage-summary?"+params,{signal});
 }
+
+type InputUsage={input:number|null;cached:number|null};
+export type AgentTraceStep = {
+    cachePrefix?:"stable"|"changed"|"compacted"|null;
+    compression?:{tokensBefore:number;keepRecentTokens?:number|null;before:InputUsage|null;after:InputUsage|null}|null;
+    step:number; kind:"decision"|"compaction"; model:string; runStatus:string;
+    status:string; attempt:string|null; error:string|null; seconds:number|null;
+    input:number|null; output:number|null; cacheRead:number|null; cacheWrite:number|null;
+    tools:{name:string;status:string;error:string|null;ms:number|null}[];
+};
+export function fetchAgentTrace(runId:string,signal:AbortSignal){
+    return cloudApi<{rows:AgentTraceStep[]}>("/usage-summary/agent/"+encodeURIComponent(runId),{signal});
+}

@@ -1,3 +1,5 @@
+import { modelContextShape, readAgentSettings, validateModelWindows } from "./agent/config.js";
+import type { ModelCapabilities } from "../../shared/agent-settings.js";
 import { readVideoPresets, lockVideoPresets } from "./video-presets.js";
 import { attachModelProfiles } from "./model-profiles.js";
 import { readImagePresets, lockImagePresets } from "./image-presets.js";
@@ -17,7 +19,7 @@ import { audioModelTypes, type AudioModelType } from "../../shared/audio.js";
 
 const capabilitySchema = z.enum(["image", "text", "video", "audio"]);
 const capabilityNames = { image: "图片", text: "文本", video: "视频", audio: "音频" };
-export type Channel = { id: string; capability: z.infer<typeof capabilitySchema>; models: string[]; image_types?: Record<string, ImageModelType>; image_presets?: Record<string, string>; image_profiles?: Record<string, ImageProfile>; video_types?: Record<string, VideoCallType>; video_presets?: Record<string, string>; video_profiles?: Record<string, VideoProfile>; audio_types?: Record<string, AudioModelType>; model_capabilities?:Record<string,{agentEnabled:boolean;imageInput:boolean}>;enabled: boolean };
+export type Channel = { id: string; capability: z.infer<typeof capabilitySchema>; models: string[]; image_types?: Record<string, ImageModelType>; image_presets?: Record<string, string>; image_profiles?: Record<string, ImageProfile>; video_types?: Record<string, VideoCallType>; video_presets?: Record<string, string>; video_profiles?: Record<string, VideoProfile>; audio_types?: Record<string, AudioModelType>; model_capabilities?:Record<string,ModelCapabilities>;enabled: boolean };
 export const featureModelsSchema = z.object({
     models: z.array(z.string().trim().min(1)), default_model: z.string().trim(), enabled: z.boolean(),
     image_types: z.record(z.string(), z.enum(imageModelTypes)).default({}),
@@ -26,7 +28,7 @@ export const featureModelsSchema = z.object({
     video_presets: z.record(z.string(), z.string()).default({}),
     audio_types: z.record(z.string(), z.enum(audioModelTypes)).default({}),
     model_descriptions: z.record(z.string(), z.string().trim()).default({}),
-    model_capabilities:z.record(z.string(),z.object({agentEnabled:z.boolean(),imageInput:z.boolean()}).strict()).default({}),
+    model_capabilities:z.record(z.string(),z.object({agentEnabled:z.boolean(),imageInput:z.boolean(),...modelContextShape}).strict()).default({}),
 }).strict().refine((value) => value.models.length ? value.models.includes(value.default_model) : !value.enabled && !value.default_model, {
     message: "请选择模型列表中的默认模型；启用时至少配置一个模型",
 });
@@ -128,7 +130,7 @@ channelRouter.put("/admin/channels/:capability", requireAdmin, async (req, res) 
     if (Object.keys(config.image_types).some((model) => capability !== "image" || !models.includes(model))) throw new HttpError(400, "INVALID_IMAGE_MODEL_TYPES");
     if (Object.keys(config.video_types).some((model) => capability !== "video" || !models.includes(model))) throw new HttpError(400, "INVALID_VIDEO_MODEL_TYPES");
     if (Object.keys(config.model_descriptions).some((model) => !models.includes(model))) throw new HttpError(400, "INVALID_MODEL_DESCRIPTIONS");
-    if(Object.entries(config.model_capabilities).some(([model,flags])=>!models.includes(model)||capability!=="text"&&flags.imageInput))throw new HttpError(400,"INVALID_MODEL_CAPABILITIES");
+    if(Object.entries(config.model_capabilities).some(([model,flags])=>!models.includes(model)||capability!=="text"&&(flags.imageInput||flags.maxContextTokens||flags.recommendedContextTokens||flags.maxOutputTokens)))throw new HttpError(400,"INVALID_MODEL_CAPABILITIES");
     if (Object.keys(config.image_presets).some(model => capability !== "image" || !models.includes(model))) throw new HttpError(400, "INVALID_IMAGE_MODEL_TYPES");
     const channel = await transaction(async client => {
         if (capability === "image") {
@@ -140,6 +142,10 @@ channelRouter.put("/admin/channels/:capability", requireAdmin, async (req, res) 
             await lockVideoPresets(client);
             const presets = new Map((await readVideoPresets(client)).map(p => [p.id, p]));
             if (models.some(model => presets.get(config.video_presets[model])?.callType !== config.video_types[model])) throw new HttpError(400, "INVALID_VIDEO_MODEL_TYPES");
+        }
+        if(capability==="text"){
+            await client.query("SELECT id FROM channels WHERE capability='text' FOR UPDATE");
+            validateModelWindows(await readAgentSettings(client),config.model_capabilities);
         }
         const { rows } = await client.query(`INSERT INTO channels (id,name,capability,models,image_types,video_types,video_presets,audio_types,model_descriptions,enabled,model_capabilities,is_default,image_presets) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,$12)
             ON CONFLICT (capability) DO UPDATE SET name=EXCLUDED.name,models=EXCLUDED.models,image_types=EXCLUDED.image_types,image_presets=EXCLUDED.image_presets,video_types=EXCLUDED.video_types,video_presets=EXCLUDED.video_presets,audio_types=EXCLUDED.audio_types,model_descriptions=EXCLUDED.model_descriptions,model_capabilities=EXCLUDED.model_capabilities,enabled=EXCLUDED.enabled,is_default=true

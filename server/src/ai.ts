@@ -146,6 +146,68 @@ aiRouter.get("/usage-summary", async (req, res) => {
     res.json({ rows });
 });
 
+// The trace is scoped to one owned run. Never expose raw arguments, credentials or reasoning.
+aiRouter.get("/usage-summary/agent/:runId", async (req,res)=>{
+    // Compare adjacent reported requests in the same session and model. A manual
+    // compaction may not have a subsequent request until a later user turn.
+    const adjacent=(before:boolean)=>`(
+        SELECT jsonb_build_object('input',(a.usage->>'input')::bigint+(a.usage->>'cacheRead')::bigint+(a.usage->>'cacheWrite')::bigint,
+                                  'cached',(a.usage->>'cacheRead')::bigint)
+        FROM agent_runs b JOIN agent_steps a ON a.run_id=b.id
+        WHERE b.thread_id=r.thread_id AND b.user_id=r.user_id AND b.model_config->>'model'=r.model_config->>'model'
+            AND a.kind='decision' AND a.decision->>'valid'='true' AND a.created_at ${before?"<":">"} s.created_at
+        ORDER BY a.created_at ${before?"DESC":"ASC"} LIMIT 1
+    )`;
+    const {rows}=await db.query(`
+        SELECT s.step,s.kind,r.status AS "runStatus",r.model_config->>'model' AS model,
+            CASE WHEN s.status IN ('requesting','unknown') THEN s.status
+                 WHEN s.decision->>'valid'='true' THEN 'responded' ELSE 'failed' END AS status,
+            s.decision->>'errorCode' AS error, s.request#>>'{retry,attempt}' AS attempt,
+            extract(epoch FROM s.responded_at-s.created_at)::float8 AS seconds,
+            (s.usage->>'input')::float8 AS input, (s.usage->>'output')::float8 AS output,
+            (s.usage->>'cacheRead')::float8 AS "cacheRead", (s.usage->>'cacheWrite')::float8 AS "cacheWrite",
+            CASE WHEN s.kind='decision' AND s.usage->>'cacheRead'='0' AND jsonb_typeof(s.request->'payload'->'input')='array' THEN (
+                -- Compare recorded payloads on demand. Keep prompt text and routing keys server-side.
+                SELECT CASE WHEN prev.kind='compaction' THEN 'compacted'
+                    WHEN jsonb_typeof(prev.payload->'input')='array' THEN
+                        CASE WHEN (prev.payload-'input') IS DISTINCT FROM ((s.request->'payload')-'input') OR EXISTS (
+                            SELECT 1 FROM ROWS FROM (
+                                jsonb_array_elements(prev.payload->'input'),jsonb_array_elements(s.request->'payload'->'input')
+                            ) AS pair(earlier,later) WHERE earlier IS NOT NULL AND earlier IS DISTINCT FROM later
+                        ) THEN 'changed' ELSE 'stable' END
+                    END
+                FROM (
+                    SELECT a.kind,a.request->'payload' AS payload FROM agent_runs b JOIN agent_steps a ON a.run_id=b.id
+                    WHERE b.thread_id=r.thread_id AND b.user_id=r.user_id AND a.created_at<s.created_at
+                        AND a.decision->>'valid'='true'
+                    ORDER BY a.created_at DESC LIMIT 1
+                ) prev
+            ) END AS "cachePrefix",
+            CASE WHEN s.compact_before IS NOT NULL THEN jsonb_build_object('tokensBefore',s.compact_before,
+                'keepRecentTokens',(s.request->>'keepRecentTokens')::bigint,
+                'before',${adjacent(true)},'after',${adjacent(false)}) END AS compression,
+            coalesce(tools.items,'[]') AS tools
+        FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'name',c->>'toolName','ms',a.elapsed_ms,'error',a.result->>'error',
+                'status',CASE WHEN a.result->>'error'='AGENT_TOOL_DEFERRED' THEN 'deferred'
+                    WHEN a.result->>'error' IS NOT NULL THEN 'error'
+                    WHEN a.result->>'declined'='true' THEN 'declined'
+                    WHEN a.result->>'browserStatus'='queued' THEN 'queued'
+                    WHEN a.call_id IS NOT NULL THEN 'recorded'
+                    WHEN r.wait->>'callId'=c->>'toolCallId' THEN 'waiting' ELSE 'unconfirmed' END
+            ) ORDER BY position) AS items
+            FROM jsonb_array_elements(s.decision->'calls') WITH ORDINALITY AS calls(c,position)
+            LEFT JOIN agent_tool_receipts a ON a.run_id=r.id AND a.call_id=c->>'toolCallId'
+        ) tools ON true
+        WHERE r.user_id=$1 AND r.id=$2 ORDER BY s.step
+    `,[res.locals.user.id,requireUuid(req.params.runId)]);
+    if(!rows.length)throw new HttpError(404,"AGENT_RUN_NOT_FOUND");
+    res.setHeader("Cache-Control","no-store");
+    res.json({rows});
+});
+
 aiRouter.post("/tasks/status", async (req, res) => {
     const { ids } = z.object({ ids: z.array(z.uuid()) }).strict().parse(req.body);
     const { rows } = await db.query("SELECT id,status FROM generation_tasks WHERE user_id=$1 AND id=ANY($2::uuid[]) AND NOT hidden_from_works", [res.locals.user.id, ids]);

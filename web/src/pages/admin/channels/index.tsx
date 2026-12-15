@@ -2,7 +2,7 @@ import { useImagePresetsStore } from "@/stores/use-image-presets-store";
 import { useVideoPresetsStore } from "@/stores/use-video-presets-store";
 import { refreshModelConfiguration } from "@/stores/use-config-store";
 import { useEffect, useState } from "react";
-import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Switch, Table, Tag } from "antd";
+import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Switch, Table, Tag } from "antd";
 import { useServerAgentStore } from "@/stores/canvas/use-server-agent-store";
 import type { ModelCapabilities } from "../../../../../shared/agent-settings";
 import { cloudApi, cloudSession } from "@/services/api/cloud";
@@ -73,7 +73,11 @@ export default function ChannelsPage() {
             const video_types = editing === "video" ? Object.fromEntries(models.map((model) => [model, values.video_types[model]])) : {};
             const video_presets = editing === "video" ? Object.fromEntries(models.map(model => [model, values.video_presets[model]])) : {};
             const audio_types = editing === "audio" ? Object.fromEntries(models.map((model) => [model, values.audio_types[model]])) : {};
-            const model_capabilities=Object.fromEntries(models.map(model=>[model,{agentEnabled:Boolean(values.model_capabilities?.[model]?.agentEnabled),imageInput:editing==="text"&&Boolean(values.model_capabilities?.[model]?.imageInput)}]));
+            const model_capabilities=Object.fromEntries(models.map(model=>{
+                const flags=values.model_capabilities?.[model];
+                return [model,{agentEnabled:Boolean(flags?.agentEnabled),imageInput:editing==="text"&&Boolean(flags?.imageInput),
+                    ...editing==="text" && {maxContextTokens:flags?.maxContextTokens??undefined,recommendedContextTokens:flags?.recommendedContextTokens??undefined,maxOutputTokens:flags?.maxOutputTokens??undefined}}];
+            }));
             const model_descriptions = Object.fromEntries(models.filter((model) => values.model_descriptions?.[model]?.trim()).map((model) => [model, values.model_descriptions[model].trim()]));
             await cloudApi(`/admin/channels/${editing}`, { method: "PUT", body: JSON.stringify({ ...values, models, image_types, image_presets, video_types, video_presets, audio_types, model_descriptions,model_capabilities }) });
             setEditing(null); await load(); await refreshModelConfiguration(); void useServerAgentStore.getState().loadConfig().catch(()=>message.warning("配置已保存，请刷新页面更新助手入口。"));message.success("配置已保存，其他已打开页面请刷新");
@@ -127,6 +131,15 @@ export default function ChannelsPage() {
                         </Form.Item> : null}
                         <Form.Item name={["model_capabilities",model,"agentEnabled"]} label="允许全能助手调用" valuePropName="checked" extra={editing==="text"?"仅在已验证支持 Responses 原生工具调用后开启，同时用于独立文本任务。":"仅在已验收该模型生成链路后开启；每批仍须用户确认。"}><Switch aria-label={`${model} 允许全能助手调用`}/></Form.Item>
                         {editing==="text"?<Form.Item name={["model_capabilities",model,"imageInput"]} label="支持图片理解" valuePropName="checked" extra="仅在已验证图片输入后开启，与图片生成模型无关。"><Switch aria-label={`${model} 支持图片理解`}/></Form.Item>:null}
+                        {editing==="text" && <div className="col-span-full">
+                            <div className="mb-2 text-xs text-muted-foreground">助手上下文 · 单位为 token。按已验证的模型能力填写，留空跟随全局配置。</div>
+                            <div className="grid gap-x-3 sm:grid-cols-3">
+                                {([["maxContextTokens","最大窗口"],["recommendedContextTokens","推荐窗口"],["maxOutputTokens","最大输出"]] as const).map(([key,label])=>
+                                    <Form.Item key={key} name={["model_capabilities",model,key]} label={label}>
+                                        <InputNumber aria-label={model+" "+label} min={1} precision={0} className="!w-full" placeholder="跟随全局"/>
+                                    </Form.Item>)}
+                            </div>
+                        </div>}
                         <Form.Item name={["model_descriptions", model]} label="描述（可选）"><Input.TextArea aria-label={`${model} 的描述`} autoSize placeholder="填写希望在模型列表中展示的说明" /></Form.Item>
                     </div>)}
                 </div> : null}

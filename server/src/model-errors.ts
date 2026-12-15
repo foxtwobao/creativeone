@@ -8,6 +8,7 @@ const messages: Record<string, string> = {
     AGENT_OPERATION_CONFLICT: "工具调用标识对应的参数已变化，已拒绝重复执行。",
     AGENT_DISABLED: "创作助手已关闭，请联系管理员在后台启用。",
     AGENT_CONFIG_CHANGED:"配置已被其他管理员更新，请重新加载后再保存。",
+    AGENT_CONTEXT_WINDOW_INVALID:"上下文窗口配置无效。请检查模型上限、推荐窗口、预留空间及近期与摘要预算。",
     AGENT_SESSION_CONFIG_CHANGED:"会话的工具定义已变化，原历史已保留，请新建会话或联系管理员处理。",
     AGENT_HISTORY_REPAIRED:"重复的模型上下文已修复，原历史保留，请点击继续恢复原运行。",
     AGENT_MIGRATED:"会话已迁移，请明确继续以重新检查授权和当前画布。",

@@ -39,8 +39,8 @@ export async function setState(client: Client, run: Run, status: string, wait: u
     await client.query("UPDATE agent_runs SET status=$2,wait=$3,wait_version=wait_version+1,execution_token=CASE WHEN $2 IN ('waiting_input','waiting_tasks','waiting_confirmation') THEN execution_token ELSE NULL END,error=$4,updated_at=now() WHERE id=$1", [run.id,status,JSON.stringify(wait),error]);
     if (["completed","failed","cancelled"].includes(status)) await client.query("UPDATE agent_threads SET active_run_id=NULL,updated_at=now() WHERE id=$1 AND active_run_id=$2", [run.thread_id,run.id]);
 }
-export async function saveReceipt(client: Client, run: Run, call: { toolCallId: string; toolName: string; input: unknown }, result: unknown) {
-    await client.query("INSERT INTO agent_tool_receipts(run_id,call_id,name,input,result) VALUES($1,$2,$3,$4,$5)", [run.id,call.toolCallId,call.toolName,JSON.stringify(call.input),JSON.stringify(result)]);
+export async function saveReceipt(client: Client, run: Run, call: { toolCallId: string; toolName: string; input: unknown }, result: unknown, elapsedMs?:number) {
+    await client.query("INSERT INTO agent_tool_receipts(run_id,call_id,name,input,result,elapsed_ms) VALUES($1,$2,$3,$4,$5,$6)", [run.id,call.toolCallId,call.toolName,JSON.stringify(call.input),JSON.stringify(result),elapsedMs]);
     const receipt=result as {taskIds?:string[];reusedTaskIds?:string[]};
     if(run.model_config.creationSessionId && ["submit_generation","workbench_image_generate","workbench_video_generate","workbench_audio_generate"].includes(call.toolName) && receipt?.taskIds?.length){
         const created=receipt.taskIds.filter(id=>!receipt.reusedTaskIds?.includes(id));
@@ -56,7 +56,7 @@ export async function saveReceipt(client: Client, run: Run, call: { toolCallId: 
     if(pending.rowCount&&call.toolName!=="request_user_input")await queuePiInput(client,run,{type:"operation_result",callId:call.toolCallId,name:call.toolName,result});
 }
 export async function finishStep(client: Client, run: Run, step: any) {
-    const receipts = (await client.query("SELECT call_id,result FROM agent_tool_receipts WHERE run_id=$1", [run.id])).rows;
+    const receipts = (await client.query("SELECT call_id FROM agent_tool_receipts WHERE run_id=$1 AND call_id=ANY($2::text[])", [run.id,step.decision.calls.map((call:any)=>call.toolCallId)])).rows;
     const calls = step.decision.calls;
     if (!calls.every((call: any) => receipts.some(row => row.call_id === call.toolCallId))) return false;
     await client.query("UPDATE agent_steps SET status='finished' WHERE run_id=$1 AND step=$2", [run.id,step.step]);
