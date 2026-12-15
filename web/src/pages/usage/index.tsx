@@ -1,3 +1,4 @@
+import { AgentTrace } from "./agent-trace";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
@@ -10,6 +11,7 @@ import { fetchUsageDetails, type UsageRow, fetchUsageSummary } from "@/services/
 const labels: Record<string, string> = { image: "图片", video: "视频", audio: "音频", text: "文本", assistant: "助手", summary: "会话摘要" };
 const rate = (success: number, failed: number) => success + failed ? (100 * success / (success + failed)).toFixed(1) + "%" : "—";
 export default function UsagePage() {
+    const [expanded,setExpanded]=useState<string>();
     const [detail,setDetail]=useState<UsageRow>();
     const [start, setStart] = useState("");
     const [end, setEnd] = useState("");
@@ -59,12 +61,16 @@ export default function UsagePage() {
             </>}
             <p className="mt-5 text-xs leading-6 text-muted-foreground">按当前账号留存的生成任务和助手请求统计。成功率只计算已成功和已失败的记录，Token 仅汇总助手返回的用量。实际扣费以账单为准。 <Link className="underline" to="/assets?view=tasks">查看生成任务</Link></p>
         </div>
-        <Drawer title={detail?.model+" · 调用明细"} open={!!detail} onClose={()=>setDetail(undefined)}>
+        <Drawer title={detail?.model+" · 调用明细"} open={!!detail} onClose={()=>{setDetail(undefined);setExpanded(undefined);}}>
             <p className="mb-4 text-xs text-muted-foreground">媒体耗时含排队和生成，助手按单次模型请求统计。无结束时间的记录不计入平均值。</p>
             {calls.isError?<button onClick={()=>calls.refetch()}>加载失败，重试</button>:calls.isPending?"加载中…":calls.data.rows.map(call=>
                 <article key={call.id} className="space-y-2 border-b border-border py-4 text-sm">
                     <p className="flex justify-between"><time>{new Date(call.createdAt).toLocaleString()}</time>{taskLabels[call.status]||call.status}</p>
                     <p className="text-xs text-muted-foreground">{duration(call.seconds)} · {call.tokens??"—"} Token</p>
+                    {(detail?.kind==="assistant"||detail?.kind==="summary")&&<>
+                        <button aria-expanded={expanded===call.id} className="underline underline-offset-4" onClick={()=>setExpanded(expanded===call.id?undefined:call.id)}>{expanded===call.id?"收起追踪":"查看本轮执行"}</button>
+                        {expanded===call.id&&<AgentTrace runId={call.id.split(":")[0]} selected={Number(call.id.split(":")[1])}/>}
+                    </>}
                     <details><summary className="cursor-pointer truncate">{call.prompt||"调用记录"}</summary>
                         <p className="my-2 whitespace-pre-wrap break-words">{call.prompt}</p>
                         {call.response && <p className="whitespace-pre-wrap break-words rounded-lg bg-muted p-3">{call.response}</p>}

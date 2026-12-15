@@ -81,3 +81,17 @@ test("Pi applies an appended context repair while preserving original entry byte
         assert.deepEqual(repaired.entries.slice(0,saved.entries.length),saved.entries);
     }finally{next.host.dispose();}
 });
+
+test("persisted Pi entries remain immutable across no-op flushes and later turns",async()=>{
+    const ctx=await fixture([fauxAssistantMessage("第一轮"),fauxAssistantMessage("第二轮")]);
+    try{
+        await ctx.host.prompt("长对话");
+        const entry=ctx.host.session.sessionManager.getEntries().find(e=>e.type==="message"&&e.message.role==="assistant");
+        assert.ok(entry?.type==="message" && Array.isArray(entry.message.content));
+        assert.ok(Object.isFrozen(entry.message.content[0]));
+        assert.throws(()=>Object.assign(entry.message.content[0],{text:"改写历史"}),TypeError);
+        await ctx.host.flush();
+        await ctx.host.prompt("继续");
+        assert.equal(ctx.requests.length,2);
+    }finally{ctx.host.dispose();}
+});

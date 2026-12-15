@@ -3,7 +3,7 @@ import { HttpError } from "../http.js";
 import { validatePiSnapshot, type PiSnapshot, type PiSessionPersistence } from "./pi-session.js";
 
 type Client=Pick<PoolClient,"query">;
-export function piSessionStore(userId:string,threadId:string,turnId:string,executionToken:string,query:Client["query"],transaction:<T>(work:(client:Client)=>Promise<T>)=>Promise<T>,options:{system?:string;onAppend?:(client:Client,entries:PiSnapshot["entries"])=>Promise<void>}={}):PiSessionPersistence {
+export function piSessionStore(userId:string,threadId:string,turnId:string,executionToken:string,query:Client["query"],transaction:<T>(work:(client:Client)=>Promise<T>)=>Promise<T>,options:{system?:string;toolNames?:string[];onAppend?:(client:Client,entries:PiSnapshot["entries"])=>Promise<void>}={}):PiSessionPersistence {
     return {
         async load(){
             const rows=(await query("SELECT s.storage_version,s.signature,e.body,e.position,e.entry_id,r.thread_id AS entry_thread,r.user_id AS entry_owner FROM agent_pi_sessions s JOIN agent_threads t ON t.id=s.thread_id LEFT JOIN agent_pi_entries e ON e.thread_id=s.thread_id LEFT JOIN agent_runs r ON r.id=e.turn_id WHERE t.id=$1 AND t.user_id=$2 ORDER BY e.position",[threadId,userId])).rows;
@@ -18,11 +18,12 @@ export function piSessionStore(userId:string,threadId:string,turnId:string,execu
             await transaction(async client=>{
                 const thread=(await client.query("SELECT t.id FROM agent_threads t JOIN agent_runs r ON r.thread_id=t.id WHERE t.id=$1 AND t.user_id=$2 AND r.id=$3 AND r.user_id=$2 AND r.execution_token=$4 AND r.status IN ('running','waiting_input','waiting_confirmation','waiting_tasks') AND t.active_run_id=r.id FOR UPDATE OF t,r",[threadId,userId,turnId,executionToken])).rows[0];
                 if(!thread)throw new HttpError(409,"AGENT_EXECUTION_CHANGED");
-                const stored=(await client.query("SELECT storage_version,signature FROM agent_pi_sessions WHERE thread_id=$1",[threadId])).rows[0];
+                const stored=(await client.query("SELECT storage_version,signature,tool_names FROM agent_pi_sessions WHERE thread_id=$1",[threadId])).rows[0];
                 if(stored&&(stored.storage_version!==snapshot.version||stored.signature!==snapshot.signature))throw new HttpError(409,"AGENT_STORAGE_VERSION");
                 const count=Number((await client.query("SELECT count(*) AS count FROM agent_pi_entries WHERE thread_id=$1",[threadId])).rows[0].count);
                 if(count!==expectedLength)throw new HttpError(409,"AGENT_EXECUTION_CHANGED");
-                if(!stored)await client.query("INSERT INTO agent_pi_sessions(thread_id,storage_version,signature,system_prompt) VALUES($1,$2,$3,$4)",[threadId,snapshot.version,snapshot.signature,options.system||""]);
+                if(!stored)await client.query("INSERT INTO agent_pi_sessions(thread_id,storage_version,signature,system_prompt,tool_names) VALUES($1,$2,$3,$4,$5)",[threadId,snapshot.version,snapshot.signature,options.system||"",options.toolNames]);
+                else if(options.toolNames && stored.tool_names==null)await client.query("UPDATE agent_pi_sessions SET tool_names=$2 WHERE thread_id=$1 AND tool_names IS NULL",[threadId,options.toolNames]);
                 for(let position=expectedLength;position<snapshot.entries.length;position++){
                     const entry=snapshot.entries[position];
                     await client.query("INSERT INTO agent_pi_entries(thread_id,position,entry_id,turn_id,body) VALUES($1,$2,$3,$4,$5)",[threadId,position,entry.id,turnId,JSON.stringify(entry)]);

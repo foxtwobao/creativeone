@@ -146,6 +146,38 @@ aiRouter.get("/usage-summary", async (req, res) => {
     res.json({ rows });
 });
 
+// The trace is scoped to one owned run. Never expose raw arguments, credentials or reasoning.
+aiRouter.get("/usage-summary/agent/:runId", async (req,res)=>{
+    const {rows}=await db.query(`
+        SELECT s.step,s.kind,r.status AS "runStatus",r.model_config->>'model' AS model,
+            CASE WHEN s.status IN ('requesting','unknown') THEN s.status
+                 WHEN s.decision->>'valid'='true' THEN 'responded' ELSE 'failed' END AS status,
+            s.decision->>'errorCode' AS error, s.request#>>'{retry,attempt}' AS attempt,
+            extract(epoch FROM s.responded_at-s.created_at)::float8 AS seconds,
+            (s.usage->>'input')::float8 AS input, (s.usage->>'output')::float8 AS output,
+            (s.usage->>'cacheRead')::float8 AS "cacheRead", (s.usage->>'cacheWrite')::float8 AS "cacheWrite",
+            coalesce(tools.items,'[]') AS tools
+        FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'name',c->>'toolName','ms',a.elapsed_ms,'error',a.result->>'error',
+                'status',CASE WHEN a.result->>'error'='AGENT_TOOL_DEFERRED' THEN 'deferred'
+                    WHEN a.result->>'error' IS NOT NULL THEN 'error'
+                    WHEN a.result->>'declined'='true' THEN 'declined'
+                    WHEN a.result->>'browserStatus'='queued' THEN 'queued'
+                    WHEN a.call_id IS NOT NULL THEN 'recorded'
+                    WHEN r.wait->>'callId'=c->>'toolCallId' THEN 'waiting' ELSE 'unconfirmed' END
+            ) ORDER BY position) AS items
+            FROM jsonb_array_elements(s.decision->'calls') WITH ORDINALITY AS calls(c,position)
+            LEFT JOIN agent_tool_receipts a ON a.run_id=r.id AND a.call_id=c->>'toolCallId'
+        ) tools ON true
+        WHERE r.user_id=$1 AND r.id=$2 ORDER BY s.step
+    `,[res.locals.user.id,requireUuid(req.params.runId)]);
+    if(!rows.length)throw new HttpError(404,"AGENT_RUN_NOT_FOUND");
+    res.setHeader("Cache-Control","no-store");
+    res.json({rows});
+});
+
 aiRouter.post("/tasks/status", async (req, res) => {
     const { ids } = z.object({ ids: z.array(z.uuid()) }).strict().parse(req.body);
     const { rows } = await db.query("SELECT id,status FROM generation_tasks WHERE user_id=$1 AND id=ANY($2::uuid[]) AND NOT hidden_from_works", [res.locals.user.id, ids]);

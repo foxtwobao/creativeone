@@ -112,17 +112,35 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
                     if(["response.completed","response.incomplete","response.failed"].includes(event.type))raw=event.response;
                 },
             });
-            let terminal;
-            for await(const event of response){
-                if(event.type==="done"||event.type==="error"){terminal=event;break;}
-                if(event.type==="start"){if(started)continue;started=true;}
-                if(kind==="decision"&&event.type==="text_delta"){
-                        text+=event.delta;
+            // One write in flight, with only the latest cumulative text waiting behind it.
+            let writing:Promise<void>|undefined,writeFailure:unknown,queued:string|undefined;
+            async function persistText(){
+                try{
+                    while(queued!==undefined){
+                        const partial=queued;queued=undefined;
                         const detail={step,streaming:true};
-                        const updated=await owner.query("INSERT INTO agent_items(thread_id,turn_id,item_id,role,text,detail) SELECT thread_id,id,$2,'assistant',$3,$4 FROM agent_runs WHERE id=$1 AND execution_token=$5 AND status='running' ON CONFLICT(item_id) DO UPDATE SET text=EXCLUDED.text WHERE agent_items.thread_id=EXCLUDED.thread_id AND agent_items.turn_id=EXCLUDED.turn_id AND agent_items.detail->>'streaming'='true' RETURNING item_id",[run.id,itemId,text,JSON.stringify(detail),token]);
-                        if(updated.rowCount){agentEvents.emit(run.thread_id,{threadId:run.thread_id,turnId:run.id,itemId,role:"assistant",text,detail});await owner.query("SELECT pg_notify('creativeone_agent_items',$1)",[JSON.stringify({threadId:run.thread_id,turnId:run.id,itemId})]);}
+                        const updated=await owner.query("INSERT INTO agent_items(thread_id,turn_id,item_id,role,text,detail) SELECT thread_id,id,$2,'assistant',$3,$4 FROM agent_runs WHERE id=$1 AND execution_token=$5 AND status='running' ON CONFLICT(item_id) DO UPDATE SET text=EXCLUDED.text WHERE agent_items.thread_id=EXCLUDED.thread_id AND agent_items.turn_id=EXCLUDED.turn_id AND agent_items.detail->>'streaming'='true' RETURNING item_id",[run.id,itemId,partial,JSON.stringify(detail),token]);
+                        if(updated.rowCount){agentEvents.emit(run.thread_id,{threadId:run.thread_id,turnId:run.id,itemId,role:"assistant",text:partial,detail});await owner.query("SELECT pg_notify('creativeone_agent_items',$1)",[JSON.stringify({threadId:run.thread_id,turnId:run.id,itemId})]);}
+                    }
+                }catch(error){writeFailure=error;}
+                finally{writing=undefined;}
+            }
+            let terminal;
+            try{
+                for await(const event of response){
+                    if(writeFailure)throw writeFailure;
+                    if(event.type==="done"||event.type==="error"){terminal=event;break;}
+                    if(event.type==="start"){if(started)continue;started=true;}
+                    if(kind==="decision"&&event.type==="text_delta"){
+                        text+=event.delta;
+                        queued=text;
+                        writing??=persistText();
+                    }
+                    output.push(event);
                 }
-                output.push(event);
+            }finally{
+                await writing;
+                if(writeFailure)throw writeFailure;
             }
             const message=await response.result();
             responseMessage=message;

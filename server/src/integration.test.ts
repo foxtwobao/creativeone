@@ -1024,6 +1024,30 @@ test("panorama generation requires an owned image slot and persists its result a
     assert.deepEqual(Object.keys(stats).sort(), ["active","averageSeconds","failed","kind","latest","model","succeeded","tokens","total"]);
     assert.deepEqual((await (await call("/usage-summary?until=2000-01-01T00:00:00.000Z",alice)).json()).rows, []);
 });
+test("assistant execution trace isolates the account and only returns public usage and receipts",async()=>{
+    const project=randomUUID(),thread=randomUUID(),run=randomUUID();
+    await db.query("INSERT INTO canvas_projects(id,user_id,title) VALUES($1,$2,'trace')",[project,alice]);
+    await db.query("INSERT INTO agent_threads(id,user_id,project_id,title) VALUES($1,$2,$3,'trace')",[thread,alice,project]);
+    await db.query(`INSERT INTO agent_runs(id,thread_id,user_id,submission_id,protocol_version,storage_version,input,model_config,context,status,revision,generation_revision)
+        VALUES($1,$2,$3,$4,1,2,'{}',$5,'[]','completed',1,0)`,[run,thread,alice,randomUUID(),{model:"test-trace",channelId:"private-channel"}]);
+    const calls=["read_nodes","delete_nodes","request_user_input"].map((toolName,i)=>({toolName,toolCallId:String(i),input:{body:"private-body"}}));
+    await db.query(`INSERT INTO agent_steps(run_id,step,item_id,status,request,decision,usage,responded_at)
+        VALUES($1,1,$2,'finished',$3,$4,$5,now()),($1,2,$6,'unknown','{}',null,null,null)`,
+        [run,randomUUID(),{retry:{attempt:2},payload:"private-key"},{calls,valid:true,raw:"private-response"},{input:100,output:25,cacheRead:50,cacheWrite:0},randomUUID()]);
+    await db.query(`INSERT INTO agent_tool_receipts(run_id,call_id,name,input,result,elapsed_ms) VALUES
+        ($1,'0','read_nodes','{}','{"content":"private-data"}',12),($1,'1','delete_nodes','{}','{"declined":true}',null),
+        ($1,'2','request_user_input','{}','{"error":"AGENT_TOOL_DEFERRED"}',null)`,[run]);
+    const url="/usage-summary/agent/"+run;
+    assert.equal((await call(url,bob)).status,404);
+    const result=await call(url,alice);
+    assert.equal(result.status,200);
+    const {rows}=await result.json();
+    assert.doesNotMatch(JSON.stringify(rows),/private-/);
+    assert.equal(rows[0].cacheRead,50);assert.equal(rows[0].input,100);
+    assert.equal(rows[0].tools[0].ms,12);assert.deepEqual(rows[0].tools.map((t:any)=>t.status),["recorded","declined","deferred"]);
+    assert.equal(rows[1].status,"unknown");assert.equal(rows[1].input,null);
+    await db.query("DELETE FROM canvas_projects WHERE id=$1",[project]);
+});
 test("canvas acceptance is durable, owner scoped and idempotent; the worker uses saved input", async () => {
     const { executeMediaTask } = await import("./generation-executor.js");
     const node = { id: "output-node", type: "image", title: "output", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { generationId: randomUUID(), status: "loading" } };

@@ -221,6 +221,7 @@ CREATE TABLE IF NOT EXISTS agent_pi_sessions (
     thread_id uuid PRIMARY KEY REFERENCES agent_threads(id) ON DELETE CASCADE,
     storage_version integer NOT NULL, signature text NOT NULL, system_prompt text NOT NULL DEFAULT ''
 );
+ALTER TABLE agent_pi_sessions ADD COLUMN IF NOT EXISTS tool_names text[];
 CREATE TABLE IF NOT EXISTS agent_pi_entries (
     thread_id uuid NOT NULL REFERENCES agent_pi_sessions(thread_id) ON DELETE CASCADE,
     position integer NOT NULL, entry_id text NOT NULL,
@@ -232,6 +233,7 @@ CREATE TABLE IF NOT EXISTS agent_tool_receipts (
     name text NOT NULL, input jsonb NOT NULL, result jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(run_id,call_id)
 );
+ALTER TABLE agent_tool_receipts ADD COLUMN IF NOT EXISTS elapsed_ms integer;
 CREATE TABLE IF NOT EXISTS agent_pi_inputs (
     id uuid PRIMARY KEY, thread_id uuid NOT NULL REFERENCES agent_threads(id) ON DELETE CASCADE,
     turn_id uuid NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE, content text NOT NULL,
@@ -242,6 +244,7 @@ CREATE TABLE IF NOT EXISTS agent_pi_pending (
     call_id text NOT NULL, name text NOT NULL, input text NOT NULL, result text,
     PRIMARY KEY(run_id,call_id)
 );
+ALTER TABLE agent_pi_pending ADD COLUMN IF NOT EXISTS waiting_result jsonb;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS excluded_tasks jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE agent_items ADD COLUMN IF NOT EXISTS sequence bigint GENERATED ALWAYS AS IDENTITY;
 

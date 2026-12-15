@@ -270,11 +270,9 @@ test("video and configured speech/music modes use the existing canonical media a
         await cancelRun(ctx.user,ctx.id);
     }
 });
-test("SIGKILL recovery distinguishes dispatched models, pre-commit rollback and committed receipts",{timeout:30000},async () => {
-    for (const mode of ["during_model","decision_saved","invalid_decision_saved","before_commit","after_commit","read_after_commit"]) {
-        const ctx=await setup();
+async function interruptWorker(ctx:Awaited<ReturnType<typeof setup>>,mode:string,extra:Record<string,string>={}){
         await new Promise<void>((resolve,reject) => {
-            const child=spawn(process.execPath,["--import","tsx","src/fixtures/agent-crash-child.ts",ctx.id,mode],{env:{...process.env,TEST_AGENT_READ_NODE_ID:ctx.source},stdio:["ignore","pipe","pipe"]});
+            const child=spawn(process.execPath,["--import","tsx","src/fixtures/agent-crash-child.ts",ctx.id,mode],{env:{...process.env,...extra,TEST_AGENT_READ_NODE_ID:ctx.source},stdio:["ignore","pipe","pipe"]});
             let ready=false,output="";
             const timer=setTimeout(() => {child.kill("SIGKILL");reject(new Error(`Crash probe timed out: ${mode}`));},10000);
             child.stdout.on("data",chunk => {output+=chunk;if (!ready && output.includes("AGENT_CRASH_POINT")) {ready=true;child.kill("SIGKILL");}});
@@ -282,6 +280,49 @@ test("SIGKILL recovery distinguishes dispatched models, pre-commit rollback and 
             child.on("error",error => {clearTimeout(timer);reject(error);});
             child.on("exit",() => {clearTimeout(timer);ready ? resolve() : reject(new Error(output));});
         });
+}
+test("SIGKILL during a waiting batch preserves the barrier, unique reply and tool results",async()=>{
+    for(const mode of ["wait_pending","wait_result"])for(const action of ["reply","approve","reject","tasks"]){
+        const ctx=await setup();
+        const target=action==="reply"?undefined:await prepare(ctx);
+        let task:string|undefined;
+        if(action==="tasks"){
+            responses.push(modelTool("submit_generation",{nodeIds:[target.id]}));await executeAgentRun(ctx.id);
+            await confirmRun(ctx.user,ctx.id,{waitVersion:(await record(ctx.id)).wait_version,approve:true});
+            // Commit the approved operation, then interrupt the next wait in this worker.
+        }
+        await interruptWorker(ctx,mode,action==="tasks"?{TEST_WAIT_ACCEPTED:"1"}:target?{TEST_AGENT_TARGET:target.id}:{});
+        const run=await record(ctx.id),waitVersion=run.wait_version;
+        if(action==="reply"){
+            assert.equal(run.status,"waiting_input");
+            await inputRun(ctx.user,ctx.id,{waitVersion,action:"reply",answers:{style:"唯一的风格回答"}});
+        }else if(action==="tasks"){
+            assert.equal(run.status,"waiting_tasks");
+            task=run.wait.taskIds[0];
+            await db.query("UPDATE generation_tasks SET status='succeeded',result='{}' WHERE id=$1",[task]);
+            await transaction(async client=>settleTaskWait(client,await lockRun(client,ctx.id,ctx.user)));
+        }else{
+            assert.equal(run.status,"waiting_confirmation");
+            await confirmRun(ctx.user,ctx.id,{waitVersion,approve:action==="approve"});
+        }
+        responses.push(modelText("根据真实结果继续"));await executeAgentRun(ctx.id);
+        const request=fixture.requests.at(-1);
+        assert.equal((await record(ctx.id)).status,action==="approve"?"waiting_tasks":"completed",mode+action);
+        const results=request.input.filter((p:any)=>p.type==="function_call_output");
+        const calls=request.input.filter((p:any)=>p.type==="function_call");
+        for(const call of calls)assert.equal(results.filter((p:any)=>p.call_id===call.call_id).length,1);
+        if(action==="reply")assert.deepEqual(request.input.filter((p:any)=>JSON.stringify(p).includes("唯一的风格回答")).map((p:any)=>p.role),["user"]);
+        assert.equal(JSON.parse(results.at(-1).output).error,"AGENT_TOOL_DEFERRED");
+        assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes.some((node:any)=>node.title==="未授权后续节点"),false);
+        assert.equal((await db.query("SELECT id FROM generation_tasks WHERE user_id=$1",[ctx.user])).rowCount,["approve","tasks"].includes(action)?1:0);
+        assert.equal((await db.query("SELECT step FROM agent_steps WHERE run_id=$1 AND status='decided'",[ctx.id])).rowCount,0);
+        if(action==="approve")await cancelRun(ctx.user,ctx.id);
+    }
+});
+test("SIGKILL recovery distinguishes dispatched models, pre-commit rollback and committed receipts",{timeout:30000},async () => {
+    for (const mode of ["during_model","decision_saved","invalid_decision_saved","before_commit","after_commit","read_after_commit"]) {
+        const ctx=await setup();
+        await interruptWorker(ctx,mode);
         const before=(await findCanvasProject(ctx.user,ctx.project)).nodes.length;
         if (mode === "during_model") {
             assert.match(await resumeChild(ctx.id,[]),/"requests":0/);assert.equal((await record(ctx.id)).status,"unknown");
@@ -357,6 +398,25 @@ test("automatic summaries preserve full history, current selection and recent co
     const summaryRequest=fixture.requests[before],nextRequest=fixture.requests[before+1];assert.equal(Object.hasOwn(summaryRequest,"tools"),false);assert.equal(Object.hasOwn(summaryRequest,"prompt_cache_key"),false);assert.equal(typeof nextRequest.prompt_cache_key,"string");assert.equal(summaryRequest.max_output_tokens,300);assert.ok(JSON.stringify(summaryRequest).includes("旧轮次 0"));assert.ok(JSON.stringify(nextRequest).includes("角色一致"));assert.ok(JSON.stringify(nextRequest).includes("近期补充"));assert.ok(JSON.stringify(nextRequest).includes("固定选区与直接上游"));assert.equal(JSON.stringify(nextRequest).includes("旧轮次 0"),false);assert.ok(JSON.stringify(nextRequest).includes("旧轮次 4"));
     const steps=(await db.query("SELECT kind,status FROM agent_steps WHERE run_id=$1 ORDER BY step",[ctx.id])).rows;assert.deepEqual(steps,[{kind:"compaction",status:"finished"},{kind:"decision",status:"finished"}]);assert.equal(Number(run.token_count),50);
     const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"继续当前创作"});const continued=await record(next.id);assert.ok(await nativeCheckpoint(ctx));assert.equal(continued.context.length,0);await cancelRun(ctx.user,next.id);
+});
+test("pinned tool versions preserve order and reject a changed signature before dispatch",async()=>{
+    const ctx=await setup();
+    await seedNativeHistory(ctx,[{role:"user",content:"模型输入"},{role:"assistant",content:"先前会话"}]);
+    const {creativePiTools}=await import("./agent/pi-tools.js");
+    const tools=creativePiTools(async()=>({content:[]})).filter(t=>t.name!=="delete_nodes").reverse();
+    const signature=digest(tools.map(({name,description,parameters})=>({name,description,parameters})));
+    const names=tools.map(t=>t.name);
+    await db.query("UPDATE agent_pi_sessions SET signature=$2,tool_names=$3 WHERE thread_id=$1",[ctx.thread,signature,names]);
+    responses.push(modelText("按原工具继续"));await executeAgentRun(ctx.id);
+    assert.equal((await record(ctx.id)).status,"completed");
+    assert.deepEqual(fixture.requests.at(-1).tools.map((t:any)=>t.name),names);
+    const before=fixture.requests.length,history=await nativeEntries(ctx.thread);
+    await db.query("UPDATE agent_pi_sessions SET signature='invalid' WHERE thread_id=$1",[ctx.thread]);
+    const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,goal:"继续",submissionId:randomUUID()});
+    await executeAgentRun(next.id);
+    assert.equal((await record(next.id)).wait.code,"AGENT_SESSION_CONFIG_CHANGED");
+    assert.equal(fixture.requests.length,before);
+    assert.deepEqual(await nativeEntries(ctx.thread),history);
 });
 test("an existing canvas session keeps its original tools when group membership is introduced",async()=>{
     const ctx=await setup();
@@ -1041,7 +1101,7 @@ test("streamed messages keep one owned item, persist partial text and materializ
     const ctx=await setup(),{agentEvents}=await import("./agent/events.js"),events:any[]=[];
     const listen=(event:any)=>events.push(event);agentEvents.on(ctx.thread,listen);
     try{responses.push(modelText("正在创作完成"));await executeAgentRun(ctx.id);}finally{agentEvents.off(ctx.thread,listen);}
-    assert.ok(events.length>1);assert.equal(events[0].text,"正");assert.equal(events.at(-1).text,"正在创作完成");
+    assert.ok(events.length>1 && events.length<"正在创作完成".length);assert.equal(events[0].text,"正");assert.equal(events.at(-1).text,"正在创作完成");
     assert.equal(new Set(events.map(item=>`${item.threadId}:${item.turnId}:${item.itemId}`)).size,1);
     const items=(await readThread(ctx.user,ctx.thread)).items.filter(item=>item.role==="assistant");assert.equal(items.length,1);assert.equal(items[0].text,"正在创作完成");assert.ok(!items[0].detail.streaming);assert.equal((await record(ctx.id)).status,"completed");
 });

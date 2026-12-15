@@ -63,6 +63,7 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
             if(prior.name!==call.toolName||!isDeepStrictEqual(prior.input,call.input))throw new HttpError(409,"AGENT_OPERATION_CONFLICT");
             return {content:await resultContent(prior.result),details:prior.result};
         }
+        const started=performance.now();
         const external:{pricing?:unknown;groupId?:string}={};
         const requestSignal=AbortSignal.any([signal,AbortSignal.timeout(run.model_config.limits.requestTimeoutMs)]);
         if(["get_model_capabilities","submit_generation","workbench_image_generate","workbench_video_generate","workbench_audio_generate"].includes(call.toolName))external.pricing=await readModelPricing(id,requestSignal).catch(()=>undefined);
@@ -76,11 +77,12 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
                 run=await lockRun(client,id,userId,token);
                 const value=await executeTool(client,run,call,external);
                 if(value===undefined){
-                    await client.query("INSERT INTO agent_pi_pending(run_id,call_id,name,input) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id,call.toolCallId,call.toolName,JSON.stringify(call.input)]);
                     const state=(await client.query("SELECT status,wait FROM agent_runs WHERE id=$1",[id])).rows[0];
-                    return {operationId:call.toolCallId,status:state.status,wait:state.wait};
+                    const waiting={operationId:call.toolCallId,status:state.status,wait:state.wait};
+                    await client.query("INSERT INTO agent_pi_pending(run_id,call_id,name,input,waiting_result) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",[id,call.toolCallId,call.toolName,JSON.stringify(call.input),waiting]);
+                    return waiting;
                 }
-                await saveReceipt(client,run,call,value);
+                await saveReceipt(client,run,call,value,Math.round(performance.now()-started));
                 return value;
             });
         }catch(error){
@@ -101,7 +103,7 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
                 };
                 await tx(async client=>{
                     run=await lockRun(client,id,userId,token);
-                    await saveReceipt(client,run,call,result);
+                    await saveReceipt(client,run,call,result,Math.round(performance.now()-started));
                 });
             }
         }

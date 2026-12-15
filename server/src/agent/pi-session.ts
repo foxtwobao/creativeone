@@ -2,6 +2,7 @@ import { createAgentSession, createExtensionRuntime, CURRENT_SESSION_VERSION, Se
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import { HttpError } from "../http.js";
 
+export const deferredToolReason="前序操作正在等待确认或结果，本项尚未执行。";
 export type PiSnapshot={version:1;signature:string;entries:FileEntry[]};
 export interface PiSessionPersistence {
     load():Promise<PiSnapshot|undefined>;
@@ -20,6 +21,13 @@ export function validatePiSnapshot(snapshot:PiSnapshot) {
     }
 }
 
+// Pi entries are append-only. Seal each saved object once, including nested tool arguments.
+function sealEntry(value:unknown){
+    if(!value || typeof value!=="object" || Object.isFrozen(value))return;
+    Object.freeze(value);
+    for(const child of Object.values(value))sealEntry(child);
+}
+
 // The host owns persistence and request policy; Pi owns the transcript and tool loop.
 export async function createCreativeSession(options:{
     cwd:string;signature:string;system:string;runtime:ModelRuntime;
@@ -33,17 +41,20 @@ export async function createCreativeSession(options:{
 }) {
     const saved=await options.persistence.load();
     if(saved){validatePiSnapshot(saved);if(saved.signature!==options.signature)throw new HttpError(409,"AGENT_SESSION_CONFIG_CHANGED");}
-    const manager=SessionManager.inMemory(options.cwd,undefined,saved?.entries);
-    let durable=saved?.entries.map(entry=>JSON.stringify(entry))||[],failure:unknown,invalid:string|undefined,waiting=false;
+    const manager=SessionManager.inMemory(options.cwd,undefined,saved?.entries.slice());
+    let durable=saved?.entries??[],failure:unknown,invalid:string|undefined,waiting=false;
+    durable.forEach(sealEntry);
     const assertActive=()=>{if(failure)throw failure;options.signal?.throwIfAborted();};
     const flush=async()=>{
         assertActive();
         try{
-            const entries=[manager.getHeader()!,...manager.getEntries()],serialized=entries.map(entry=>JSON.stringify(entry));
-            if(durable.some((body,index)=>serialized[index]!==body))throw new HttpError(409,"AGENT_CONTEXT_CHECKPOINT_INVALID");
-            if(serialized.length===durable.length)return;
-            const snapshot:PiSnapshot={version:1,signature:options.signature,entries};validatePiSnapshot(snapshot);
-            await options.persistence.append(snapshot,durable.length);durable=serialized;
+            const header=manager.getHeader()!;
+            if(durable.length===manager.getEntryCount()+1 && header===durable[0] && manager.getLeafId()===(durable.length>1?durable.at(-1)!.id:null))return;
+            const entries=[header,...manager.getEntries()];
+            if(durable.some((entry,index)=>entries[index]!==entry))throw new HttpError(409,"AGENT_CONTEXT_CHECKPOINT_INVALID");
+            entries.slice(durable.length).forEach(sealEntry);
+            await options.persistence.append({version:1,signature:options.signature,entries},durable.length);
+            durable=entries;
         }catch(error){failure=error;throw error;}
     };
     const {session}=await createAgentSession({
@@ -89,7 +100,7 @@ export async function createCreativeSession(options:{
     const before=session.agent.beforeToolCall,finish=session.agent.finishTurn;
     session.agent.beforeToolCall=async(context,signal)=>{
         assertActive();
-        if(invalid||waiting)return {block:true,reason:invalid||"前序操作正在等待确认或结果，本项尚未执行。",terminate:waiting};
+        if(invalid||waiting)return {block:true,reason:invalid||deferredToolReason,terminate:waiting};
         return before?.(context,signal);
     };
     session.agent.finishTurn=async(context,signal)=>waiting||await options.endTurn?.()?{action:"end"}:finish?.(context,signal);
