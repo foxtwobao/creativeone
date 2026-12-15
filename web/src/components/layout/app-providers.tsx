@@ -1,3 +1,4 @@
+import { applyPalette, workbenchPalette } from "@/lib/workbench-palettes";
 import type { ReactNode } from "react";
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +26,7 @@ const queryClient = new QueryClient({
 export function AppProviders({ children }: { children: ReactNode }) {
     const { i18n, t } = useTranslation();
     const theme = useThemeStore((state) => state.theme);
+    const palette = workbenchPalette(useThemeStore(state => state.palette));
     const dark = theme === "dark";
     const locale = i18n.resolvedLanguage as AppLocale;
 
@@ -42,7 +44,8 @@ export function AppProviders({ children }: { children: ReactNode }) {
     useEffect(() => {
         document.documentElement.classList.toggle("dark", dark);
         document.documentElement.style.colorScheme = theme;
-    }, [dark, theme]);
+        applyPalette(palette);
+    }, [dark, theme, palette]);
 
     useEffect(() => {
         document.documentElement.lang = locale;
@@ -52,7 +55,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
     }, [locale, t]);
 
     return (
-        <ConfigProvider locale={locale === "zh-CN" ? zhCN : enUS} theme={getAntThemeConfig(dark)}>
+        <ConfigProvider locale={locale === "zh-CN" ? zhCN : enUS} theme={getAntThemeConfig(dark, palette)}>
             <App>
                 <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
             </App>

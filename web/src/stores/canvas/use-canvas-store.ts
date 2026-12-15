@@ -188,6 +188,35 @@ export async function flushCanvasPersistence() {
         }
     });
 }
+// Recovery must bypass the failed command on the original project. POST /projects
+// remaps node IDs and strips execution state, so accepted jobs stay on the original.
+export function saveCanvasCopy(id:string){
+    return enqueueCanvasOperation(async()=>{
+        const store=useCanvasStore.getState(),cloud=useCloudStore.getState();
+        const source=store.openProject(id);
+        if(!source || !cloud.errors[`projects/${id}`])throw new Error("画布状态已变化，请重新核对");
+        const {title,nodes,connections,backgroundMode,showImageInfo,viewport}=source;
+        cloud.begin();
+        try {
+            const {project}=await changeAccountResource<{project:CanvasProject}>("/projects",{
+                title:title+" · 副本",nodes,connections,backgroundMode,showImageInfo,viewport,
+            },"POST");
+            if(store.openProject(id)!==source){
+                useCanvasStore.setState(state=>({projects:[summary(project),...state.projects]}));
+                throw new Error("已另存副本，但当前画布又有变化，已保留最新修改。");
+            }
+            ++projectRequest;
+            failedCommands.delete(id);
+            pending.delete(id);
+            if(!pending.size && timer){clearTimeout(timer);timer=null;}
+            store.acceptProject(project);
+            useCanvasStore.setState({history:{past:[],future:[]},pendingCount:pending.size+failedCommands.size+inFlight});
+            cloud.setError(`projects/${id}`);
+            return project.id;
+        } finally {cloud.end();}
+    });
+}
+
 export const useCanvasStore = create<CanvasStore>()((set, get) => ({
     hydrated: false, projects: [], deletedProjects: [], current: null, nodes: [], connections: [], pendingCount: 0, externalSnapshot: 0, history: { past: [], future: [] },
     acceptProject: (project) => set((state) => ({ current: project, nodes: project.nodes, connections: project.connections, projects: state.projects.some((item) => item.id === project.id) ? state.projects.map((item) => item.id === project.id ? summary(project) : item) : [summary(project), ...state.projects] })),

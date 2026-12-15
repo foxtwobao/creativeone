@@ -25,6 +25,7 @@ const messages: Record<string, string> = {
     AGENT_MODEL_OUTPUT_LIMIT: "模型服务报告本次输出达到限制（包含思考），返回内容被截断，本次工具操作未执行。请按镜头分步准备后再发送；原运行不会自动重试。",
     AGENT_SKILL_NOT_FOUND:"创作规则已删除或不可用，请重新选择。", AGENT_SKILL_CHANGED:"创作规则已被更新，请重新打开后保存。", AGENT_SKILL_FILE_NOT_FOUND:"当前已加载规则中没有这个附属文件。",
     AGENT_CANVAS_NOT_READ:"请先读取当前节点再修改画布，原内容保留。", AGENT_CONNECTION_NOT_FOUND:"连线已变化或不存在，请重新读取画布。", AGENT_GROUP_INVALID:"请选择至少两个实际成员创建分组。",
+    AGENT_GROUP_MEMBERS_INVALID:"请选择已有分组。仅能保留原成员或加入未分组的普通节点，不能嵌套分组。",
     AGENT_NODE_EXISTS: "已有同名同来源的助手节点，请先读取并修改原节点；未新建副本。",
     AGENT_NODE_NOT_EDITABLE: "草稿入口只修改助手未提交节点；用户已有普通文本请读取后使用确认修改入口。已提交任务和已有作品保留。",
     AGENT_ANSWERS_REQUIRED:"请填写本次全部补充问题后再提交。",

@@ -20,3 +20,14 @@ export function normalizeConnection(firstNodeId: string, secondNodeId: string, n
     if (first.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
     return { fromNodeId: first.id, toNodeId: second.id };
 }
+
+// Adapted from Infinite Canvas v1.0.0 (MIT). Only the node scales with the viewport.
+export function focusViewportForNode(node:Pick<CanvasNodeData,"position"|"width"|"height">,size:{width:number;height:number},
+    {above=0,below=0,bottomInset=0}={}) {
+    const usable = Math.max(0,size.height-bottomInset);
+    const room = usable*0.92-above-below;
+    const k = Math.min(1,Math.max(0.05,Math.min(size.width*0.6/node.width,size.height*0.6/node.height,room/node.height)));
+    const slack = usable-above-below-node.height*k;
+    return {x:size.width/2-(node.position.x+node.width/2)*k,
+        y:above+slack*(below>0 && slack>0?0.75:0.5)-node.position.y*k,k};
+}

@@ -10,7 +10,7 @@ import { taskMedia, assetMedia, taskLabels, type Work } from "../../../../shared
 import { taskSettings } from "../../../../shared/task-settings";
 import { generationPrompt } from "../../../../shared/generation-request";
 
-export function AudioWorkCard({ work, onRefresh, onCanvas, readOnly = false }: { work: Work; onRefresh: () => Promise<void>; onCanvas?: (work: Work) => void; readOnly?: boolean }) {
+export function AudioWorkCard({ work, onRefresh, onCanvas, onReuse, readOnly = false }: { onReuse?: () => void; work: Work; onRefresh: () => Promise<void>; onCanvas?: (work: Work) => void; readOnly?: boolean }) {
     const task = work.task;
     const { message, modal } = App.useApp();
     const navigate = useNavigate();
@@ -36,7 +36,7 @@ export function AudioWorkCard({ work, onRefresh, onCanvas, readOnly = false }: {
         message.success("已收藏到我的作品");
     };
     const reuse = () => {
-        const open = () => navigate(`/audio?task=${task!.id}`);
+        const open = onReuse ?? (() => navigate(`/audio?task=${task!.id}`));
         if (task?.status === "unknown") modal.confirm({ title: "再次创作？", content: "原任务结果或计费可能尚未确认；再次生成将创建新任务，可能重复计费。", okText: "复用参数", cancelText: "取消", onOk: open });
         else open();
     };

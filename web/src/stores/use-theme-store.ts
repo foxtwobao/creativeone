@@ -1,3 +1,4 @@
+import { workbenchPalette } from "@/lib/workbench-palettes";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
@@ -11,7 +12,8 @@ const resolveTheme = (mode: ThemeMode): ThemeName => mode === "system"
 type ThemeStore = {
     theme: ThemeName;
     mode: ThemeMode;
-    setTheme: (mode: ThemeMode) => void;
+    palette?: string;
+    setTheme: (mode: ThemeMode, palette?: string) => void;
 };
 
 export const useThemeStore = create<ThemeStore>()(
@@ -19,15 +21,16 @@ export const useThemeStore = create<ThemeStore>()(
         (set) => ({
             theme: resolveTheme("system"),
             mode: "system",
-            setTheme: (mode) => set({ mode, theme: resolveTheme(mode) }),
+            setTheme: (mode, palette) => set({ mode, theme: resolveTheme(mode), palette }),
         }),
         {
             name: "infinite-canvas:theme_store",
-            partialize: ({ mode }) => ({ mode }),
+            partialize: ({ mode, palette }) => ({ mode, palette }),
             merge: (persisted, current) => {
                 const saved = (persisted as { mode?: ThemeMode } | undefined)?.mode;
                 const mode = saved === "light" || saved === "dark" ? saved : "system";
-                return { ...current, mode, theme: resolveTheme(mode) };
+                const palette = workbenchPalette((persisted as { palette?: string })?.palette);
+                return { ...current, mode, theme: resolveTheme(mode), palette: palette?.mode === mode ? palette.id : undefined };
             },
         },
     ),

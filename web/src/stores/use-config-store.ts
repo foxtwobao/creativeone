@@ -60,6 +60,12 @@ export type AiConfig = {
     videoWatermark: string;
     videoFastMode: string;
     videoMode: string;
+    compressionMode: string;
+    agentEffort: string;
+    agentModels: string;
+    hiddenImageQuality: string;
+    hiddenImageScale: string;
+    hiddenVideoScale: string;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];
@@ -93,6 +99,12 @@ export const defaultConfig: AiConfig = {
     videoWatermark: "false",
     videoFastMode: "",
     videoMode: "frames",
+    compressionMode: "auto",
+    agentEffort: "auto",
+    agentModels: "{}",
+    hiddenImageQuality: "",
+    hiddenImageScale: "",
+    hiddenVideoScale: "",
     systemPrompt: "",
     reasoningEffort: "auto",
     models: [],
@@ -184,15 +196,16 @@ export function modelVideoProfileOf(config: AiConfig, value: string) {
     return model?.videoType && model.videoPreset && model.videoProfile && (model.videoProfile.family === "seedance" ? "seedance" : "tokenone") === model.videoType ? videoConfiguredProfile({ callType: model.videoType, preset: model.videoPreset, profile: model.videoProfile }) : { ...videoModelProfile("", "seedance"), resolutions: [] };
 }
 
+type VideoSettingsPatch = Partial<Pick<AiConfig, "videoGenerateAudio" | "videoWatermark" | "videoFastMode" | "vquality" | "videoSize" | "videoSeconds" | "videoMode">>;
 export function videoModelSelectionPatch(config: AiConfig, model: string) {
     const profile = modelVideoProfileOf(config, model);
-    const switches: Partial<AiConfig> = {};
+    const switches: VideoSettingsPatch = {};
     if (profile.resolutions.length) {
         for (const [key, fallback] of [["videoGenerateAudio", String(profile.defaults.generateAudio)], ["videoWatermark", String(profile.defaults.watermark)]] as const) if (!["true", "false"].includes(config[key])) switches[key] = fallback;
         if (profile.fastModeOptions && !profile.fastModeOptions.includes(config.videoFastMode)) switches.videoFastMode = profile.defaults.fastMode;
     }
     const values = videoParameterPatch(profile, { resolution: parseVideoResolution(config.vquality), ratio: config.videoSize, seconds: config.videoSeconds, mode: config.videoMode });
-    return { ...switches, ...Object.fromEntries(Object.entries(values).map(([key, value]) => [{ resolution: "vquality", ratio: "videoSize", seconds: "videoSeconds", mode: "videoMode" }[key], value])) } as Partial<AiConfig>;
+    return { ...switches, ...Object.fromEntries(Object.entries(values).map(([key, value]) => [{ resolution: "vquality", ratio: "videoSize", seconds: "videoSeconds", mode: "videoMode" }[key], value])) } as VideoSettingsPatch;
 }
 
 export function modelMatchesCapability(config: AiConfig, value: string, capability?: ModelCapability) {
@@ -274,6 +287,13 @@ export async function loadUserSettings() {
     const patch = { ...videoModelSelectionPatch(config, config.videoModel), ...imageModelSelectionPatch(config, config.imageModel) };
     useConfigStore.setState({ config: { ...config, ...patch } });
     if (Object.keys(patch).length) await saveSettings(patch);
+}
+
+// 个人偏好只过滤展示项，现有值和模型约束不变。
+export function visibleChoices<T extends string>(values: readonly T[], hidden: string | undefined, current: string) {
+    const excluded = new Set(hidden?.split(","));
+    const visible = values.filter(value => value === current || !excluded.has(value));
+    return visible.length ? visible : values;
 }
 
 export function useEffectiveConfig() {

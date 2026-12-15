@@ -12,7 +12,7 @@ import { queuePiInput } from "./pi-inputs.js";
 export type Client = Pick<PoolClient, "query">;
 export type Run = {
     id: string; thread_id: string; user_id: string; project_id: string; status: string; execution_token: string | null;
-    input: any; model_config: any; context: ModelMessage[]; skills: Record<string, any>; sources: Record<string, string>;
+    pi_needs_compaction:boolean; input: any; model_config: any; context: ModelMessage[]; skills: Record<string, any>; sources: Record<string, string>;
     revision: string | number; generation_revision: string | number; wait: any; wait_version: number;
     decision_count: number; token_count: string | number; budget_start: { decisions: number; tokens: number };
     context_checkpoint:ContextCheckpoint; context_anchor:number; input_token_ratio:number;
@@ -41,6 +41,16 @@ export async function setState(client: Client, run: Run, status: string, wait: u
 }
 export async function saveReceipt(client: Client, run: Run, call: { toolCallId: string; toolName: string; input: unknown }, result: unknown) {
     await client.query("INSERT INTO agent_tool_receipts(run_id,call_id,name,input,result) VALUES($1,$2,$3,$4,$5)", [run.id,call.toolCallId,call.toolName,JSON.stringify(call.input),JSON.stringify(result)]);
+    const receipt=result as {taskIds?:string[];reusedTaskIds?:string[]};
+    if(run.model_config.creationSessionId && ["submit_generation","workbench_image_generate","workbench_video_generate","workbench_audio_generate"].includes(call.toolName) && receipt?.taskIds?.length){
+        const created=receipt.taskIds.filter(id=>!receipt.reusedTaskIds?.includes(id));
+        // Workbench slots share one prompt. Separate canvas outputs may have different inputs.
+        const turn=call.toolName==="submit_generation" ? null : randomUUID();
+        await client.query(`UPDATE generation_tasks SET creation_session_id=$1, creation_turn_id=coalesce($2::uuid,id),
+            creation_slot=CASE WHEN $2::uuid IS NULL THEN 0 ELSE array_position($3::uuid[],id)-1 END
+            WHERE user_id=$4 AND id=ANY($3::uuid[]) AND creation_session_id IS NULL AND capability IN ('image','video','audio')`,
+            [run.model_config.creationSessionId,turn,created,run.user_id]);
+    }
     await item(client,run,"tool",call.toolName,{ callId:call.toolCallId,result });
     const pending=await client.query("UPDATE agent_pi_pending SET result=$3 WHERE run_id=$1 AND call_id=$2 AND result IS NULL RETURNING call_id",[run.id,call.toolCallId,JSON.stringify(result)]);
     if(pending.rowCount&&call.toolName!=="request_user_input")await queuePiInput(client,run,{type:"operation_result",callId:call.toolCallId,name:call.toolName,result});
@@ -55,18 +65,26 @@ export async function finishStep(client: Client, run: Run, step: any) {
 export const authorizationPause=(code:string)=>({type:"authorization",code,recovery:["APP_USER_LOGIN_REQUIRED","APP_USER_AUTHORIZATION_REQUIRED","EMAIL_NOT_VERIFIED"].includes(code)?"authorization":"service",question:modelErrorMessage(code)||"执行暂时无法继续，已有成果保留。请检查服务状态或配置后继续。"});
 const publicWait=(run:any)=>{
     if(run.wait?.type === "authorization")return {...run.wait,...authorizationPause(run.wait.code)};
-    if(run.wait?.type === "workbench"){const {channelId,path,...manifest}=run.wait.manifest;return {...run.wait,manifest};}
+    if(run.wait?.type === "workbench"){const {channelId,path,...manifest}=run.wait.manifest;return {...run.wait,manifest,mediaBatch:run.model_config.limits.mediaBatch,mediaModels:run.model_config.limits.verifiedMediaModels};}
+    if(run.wait?.type === "media")return {...run.wait,mediaModels:run.model_config.limits.verifiedMediaModels};
     return run.wait;
 };
-export const publicRun = (run: any) => ({ id:run.id,threadId:run.thread_id,status:run.status,wait:publicWait(run),waitVersion:run.wait_version,error:run.error,errorMessage:modelErrorMessage(run.error),skills:Object.entries(run.skills || {}).map(([id,skill]:[string,any]) => ({id,title:skill.title,version:skill.version})),submissionId:run.submission_id,goal:run.input.goal,model:run.model_config.model,decisionCount:run.decision_count,tokenCount:Number(run.token_count),createdAt:run.created_at,updatedAt:run.updated_at });
+export const publicRun = (run: any) => ({ id:run.id,threadId:run.thread_id,status:run.status,wait:publicWait(run),waitVersion:run.wait_version,error:run.error,errorMessage:modelErrorMessage(run.error),skills:Object.entries(run.skills || {}).map(([id,skill]:[string,any]) => ({id,title:skill.title,version:skill.version})),submissionId:run.submission_id,goal:run.input.goal,compactOnly:!!run.input.compactAfter,effort:run.input.effort,model:run.model_config.model,decisionCount:run.decision_count,tokenCount:Number(run.token_count),contextUsage:run.pi_context_usage,createdAt:run.created_at,updatedAt:run.updated_at });
 export async function readThread(userId: string, id: string) {
-    const thread = (await db.query("SELECT t.* FROM agent_threads t JOIN canvas_projects p ON p.id=t.project_id WHERE t.id=$1 AND t.user_id=$2 AND p.deleted_at IS NULL", [id,userId])).rows[0];
+    const thread = (await db.query(`SELECT t.*,CASE WHEN h.thread_id IS NOT NULL THEN jsonb_build_object(
+        'sessionId',CASE WHEN NOT s.archived THEN s.id END,'title',h.snapshot->'title','works',h.snapshot->'works',
+        'references',jsonb_array_length(h.snapshot->'files')-(h.snapshot->>'works')::int,
+        'brief',h.snapshot->'brief','plan',h.snapshot->'plan') END AS handoff
+        FROM agent_threads t JOIN canvas_projects p ON p.id=t.project_id
+        LEFT JOIN creation_handoffs h ON h.thread_id=t.id AND h.user_id=t.user_id
+        LEFT JOIN creation_sessions s ON s.user_id=h.user_id AND s.id=h.session_id
+        WHERE t.id=$1 AND t.user_id=$2 AND p.deleted_at IS NULL`, [id,userId])).rows[0];
     if (!thread) throw new HttpError(404,"AGENT_THREAD_NOT_FOUND");
     const runs = (await db.query("SELECT * FROM agent_runs WHERE thread_id=$1 ORDER BY created_at,id", [id])).rows;
     if (runs.some(run => run.storage_version !== AGENT_STORAGE_VERSION)) throw new HttpError(409,"AGENT_STORAGE_VERSION");
-    const items = (await db.query('SELECT thread_id AS "threadId",turn_id AS "turnId",item_id AS "itemId",role,text,detail,created_at AS "createdAt" FROM agent_items WHERE thread_id=$1 ORDER BY sequence', [id])).rows;
+    const items = (await db.query('SELECT thread_id AS "threadId",turn_id AS "turnId",item_id AS "itemId",role,text,CASE WHEN role=\'user\' AND detail ? \'creation\' THEN detail - \'creation\' ELSE detail END AS detail,created_at AS "createdAt" FROM agent_items WHERE thread_id=$1 ORDER BY sequence', [id])).rows;
     const creativeState=(await db.query("SELECT state FROM agent_creative_states WHERE thread_id=$1",[id])).rows[0]?.state || null;
-    return { id:thread.id,projectId:thread.project_id,title:thread.title,activeRunId:thread.active_run_id,creativeState,runs:runs.map(publicRun),items };
+    return { id:thread.id,projectId:thread.project_id,title:thread.title,activeRunId:thread.active_run_id,creativeState,handoff:thread.handoff || undefined,runs:runs.map(publicRun),items };
 }
 
 export const getNode = (project:any,id:string) => {

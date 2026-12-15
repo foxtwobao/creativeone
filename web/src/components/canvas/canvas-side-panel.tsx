@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Tag } from "antd";
-import { Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, Layers, ListChecks, Music2, Plus, Search, Settings2, Square, Trash2, Type, Video, X } from "lucide-react";
+import { Grid2X2, List, Scan, Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, Layers, ListChecks, Music2, Plus, Search, Settings2, Square, Trash2, Type, Video, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 
@@ -8,15 +8,14 @@ import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
-import { uploadMediaFile } from "@/services/file-storage";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision, uploadImage } from "@/services/image-storage";
-import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
+import { imagePreviewUrl, previewUrlFor, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
+import { archiveMedia, useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useServerAgentStore } from "@/stores/canvas/use-server-agent-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-import type { InsertAssetPayload } from "./asset-picker-modal";
+import { WorkSource, buildInsertPayload, type InsertAssetPayload } from "./asset-picker-modal";
 
 const PANEL_MOTION_SECONDS = CANVAS_SIDE_PANEL_MOTION_MS / 1000;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
@@ -107,7 +106,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                     {tab === "canvas" ? (
                         <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} theme={theme} />
                     ) : (
-                        <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
+                        <WorkSource onInsert={onInsertAsset} includeAudio><CanvasAssetsTab onInsert={onInsertAsset} theme={theme} /></WorkSource>
                     )}
                 </div>
                 <button type="button" className="absolute inset-y-0 left-0 z-40 w-2 -translate-x-1/2 touch-none cursor-col-resize" onPointerDown={startResize} aria-label={t("canvas.sidePanel.resize")} />
@@ -132,6 +131,10 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
+    const grid=useCanvasSidePanelStore(s=>s.grid);
+    const center=useCanvasSidePanelStore(s=>s.centerOnClick);
+    const toggle=useCanvasSidePanelStore(s=>s.toggleView);
+    const [hover,setHover]=useState<string>();
     const [typeFilter, setTypeFilter] = useState<string>("all");
     const [selectMode, setSelectMode] = useState(false);
     const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -194,6 +197,9 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
         <div className="flex h-full flex-col">
             <div className="flex items-center gap-2 px-3 pb-2.5 pt-1">
                 <span className="text-xs font-medium opacity-60">{t("canvas.sidePanel.elements")}</span>
+                <button className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10" title="选中自动居中" aria-label="选中自动居中" aria-pressed={center}
+                    style={{color:center?theme.toolbar.activeText:theme.node.muted,background:center?theme.toolbar.activeBg:undefined}} onClick={()=>toggle("centerOnClick")}><Scan size={15}/></button>
+                <button className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10" title={grid?"切换为列表":"切换为缩略图"} onClick={()=>toggle("grid")}>{grid?<List size={15}/>:<Grid2X2 size={15}/>}</button>
                 {filtered.length ? <span className="text-xs opacity-35">{filtered.length}</span> : null}
                 <button
                     type="button"
@@ -209,16 +215,25 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
             <div className="px-3 pb-2.5">
                 <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchNodes")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            {hover && <img alt="元素预览" src={hover} className="pointer-events-none fixed left-1/2 top-1/2 z-50 hidden max-h-[55vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rounded-xl object-contain shadow-lg lg:block"/>}
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" onScroll={()=>setHover(undefined)}>
                 {treeRows.length ? (
-                    <div className="space-y-1.5">
+                    <div className={grid?"grid grid-cols-2 gap-1.5":"space-y-1.5"} onMouseLeave={()=>setHover(undefined)}>
                         {treeRows.map(({ node, depth, hasChildren }) => {
                             const Icon = NODE_TYPE_ICON[node.type] || FileText;
                             const isImage = node.type === CanvasNodeType.Image && node.metadata?.content;
+                            const url=node.metadata?.content;
+                            const preview=(isImage || node.type===CanvasNodeType.Video) && url?.startsWith("/api/files/") ? imagePreviewUrl(url) : undefined;
                             const isChecked = checked.has(node.id);
                             const active = selectMode ? isChecked : selectedNodeIds.has(node.id);
+                            if(grid)return <button key={node.id} type="button" onMouseEnter={()=>setHover(preview)}
+                                onClick={()=>selectMode?toggleChecked(node.id):onFocusNode(node.id)} title={node.title}
+                                className="relative min-w-0 rounded-lg p-1 hover:bg-black/5 dark:hover:bg-white/10" style={{background:active?theme.toolbar.activeBg:undefined}}>
+                                <span className="grid aspect-square place-items-center overflow-hidden rounded-md">{preview?<img loading="lazy" className="size-full object-cover" src={preview} alt=""/>:<Icon size={22}/>}</span>
+                                <span className="block truncate pt-1 text-xs">{isChecked?"✓ ":""}{node.title||getNodeDefinition(node.type)?.title}</span>
+                            </button>;
                             return (
-                                <div key={node.id} className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
+                                <div key={node.id} onMouseEnter={()=>setHover(preview)} className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
                                     {depth ? <span className="pointer-events-none absolute -left-3 top-[calc(-50%-0.4rem)] h-[calc(100%+0.4rem)] w-3 rounded-bl-md border-b border-l opacity-45" style={{ borderColor: theme.node.stroke }} /> : null}
                                     {node.type === CanvasNodeType.Group && hasChildren ? (
                                         <button type="button" onClick={() => setCollapsedGroups((prev) => (prev.has(node.id) ? new Set([...prev].filter((id) => id !== node.id)) : new Set(prev).add(node.id)))} className="ml-1 grid size-6 shrink-0 place-items-center opacity-55 transition hover:opacity-100" aria-label={node.title}>
@@ -228,7 +243,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
                                     <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : onFocusNode(node.id))} className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")} title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}>
                                         {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
                                         <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                            {preview ? <img src={preview} alt={node.title} className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
                                         </span>
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || getNodeDefinition(node.type)?.title || t("canvas.node.untitled")}</span>
@@ -292,20 +307,12 @@ const ASSET_GROUPS: { kind: AssetKind; icon: typeof Square }[] = [
     { kind: "text", icon: FileText },
 ];
 
-function buildInsertPayload(asset: Asset): InsertAssetPayload {
-    if (asset.kind === "audio") return { kind: "audio", title: asset.title, ...asset.data };
-    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
-    if (asset.kind === "video") return { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height };
-    return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title };
-}
-
 const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onInsert: (payload: InsertAssetPayload) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const assets = useAssetStore((state) => state.assets);
     const load = useAssetStore((state) => state.load);
     useEffect(() => { void load().catch((error) => message.error(error instanceof Error ? error.message : "素材加载失败")); }, [load, message]);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const [keyword, setKeyword] = useState("");
     const [tagFilter, setTagFilter] = useState<string>("all");
@@ -330,18 +337,11 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
         let added = 0;
         try {
             for (const file of files) {
-                if (file.type.startsWith("image/")) {
-                    const image = await uploadImage(file);
-                    await addAsset({ kind: "image", title: file.name || t("assets.kinds.image"), coverUrl: image.url, tags: [], data: { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType } });
-                    added += 1;
-                } else if (file.type.startsWith("video/")) {
-                    const media = await uploadMediaFile(file, "video");
-                    await addAsset({ kind: "video", title: file.name || t("assets.kinds.video"), coverUrl: "", tags: [], data: { url: media.url, storageKey: media.storageKey, width: media.width || 0, height: media.height || 0, bytes: media.bytes, mimeType: media.mimeType } });
-                    added += 1;
-                }
+                if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) continue;
+                if (!(await archiveMedia(file,"画布上传")).reused) added += 1;
             }
             if (added) message.success(t("canvas.sidePanel.addedAssets", { count: added }));
-            else message.warning(t("canvas.sidePanel.mediaOnly"));
+            else message.info("没有新增素材，已归档的文件会自动复用");
         } catch (error) {
             console.error(error);
             message.error(t("canvas.sidePanel.addFailed"));

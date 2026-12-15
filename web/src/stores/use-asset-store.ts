@@ -1,11 +1,11 @@
 import { create } from "zustand";
-import { fetchAssets, createAsset, patchAsset, deleteAsset } from "@/services/api/assets";
-import { imagePreviewUrl, previewUrlFor, cleanupUnusedImages } from "@/services/image-storage";
+import { archiveUpload, type UploadSource, fetchAssets, createAsset, patchAsset, deleteAsset } from "@/services/api/assets";
+import { assertReferenceImageSize, imagePreviewUrl, previewUrlFor, cleanupUnusedImages } from "@/services/image-storage";
 
 export type AssetKind = "text" | "image" | "video" | "audio";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
 export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
-export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
+export type VideoAsset = AssetBase<"video"> & { data: { url: string; durationMs?: number; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
 export type AudioAsset = AssetBase<"audio"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; durationMs?: number } };
 export type Asset = TextAsset | ImageAsset | VideoAsset | AudioAsset;
 
@@ -75,3 +75,13 @@ export const useAssetStore = create<AssetStore>()((set) => ({
     }),
     cleanupImages: () => cleanupUnusedImages(),
 }));
+
+export function archiveMedia(file: Blob, source: UploadSource = "参考素材", title = file instanceof File ? file.name : "粘贴图片", folder?: string) {
+    return run(async () => {
+        if (file.type.startsWith("image/")) assertReferenceImageSize(file.size);
+        const {asset, reused} = await archiveUpload(file, source, title.trim() || source, folder);
+        useAssetStore.setState(state => ({assets:[asset,...state.assets.filter(a=>a.id!==asset.id)]}));
+        const url = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
+        return {...asset.data, url, storageKey:asset.data.storageKey!, durationMs:asset.kind==="image"?undefined:asset.data.durationMs, reused};
+    });
+}

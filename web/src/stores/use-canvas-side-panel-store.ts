@@ -21,6 +21,9 @@ function initialOpen() {
 }
 
 type CanvasSidePanelStore = {
+    grid:boolean;
+    centerOnClick:boolean;
+    toggleView:(key:"grid"|"centerOnClick")=>void;
     width: number;
     panelOpen: boolean;
     panelMounted: boolean;
@@ -32,6 +35,13 @@ type CanvasSidePanelStore = {
 };
 
 export const useCanvasSidePanelStore = create<CanvasSidePanelStore>((set, get) => ({
+    grid:typeof window!=="undefined" && localStorage.getItem("canvas-side-grid")==="1",
+    centerOnClick:typeof window!=="undefined" && localStorage.getItem("canvas-side-centerOnClick")==="1",
+    toggleView:key=>{
+        const enabled=!get()[key];
+        localStorage.setItem("canvas-side-"+key,enabled?"1":"0");
+        set({[key]:enabled});
+    },
     width: initialWidth(),
     panelOpen: initialOpen(),
     panelMounted: initialOpen(),

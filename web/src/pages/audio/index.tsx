@@ -1,11 +1,14 @@
+import type { CreationContext } from "@/services/api/creation-sessions";
+import { CreationResults } from "@/components/creation-results";
+import type { HomeEntry } from "@/pages/home/creation-fields";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Input, Modal } from "antd";
-import { BookOpen, Check, CircleAlert, Headphones, History, LoaderCircle, Mic2, Music2, PenLine, RefreshCw, RotateCcw, Send } from "lucide-react";
+import { BookOpen, Check, CircleAlert, History, LoaderCircle, Mic2, Music2, PenLine, RefreshCw, RotateCcw, Send } from "lucide-react";
 import { useAudioPlayback } from "@/hooks/use-audio-playback";
 import { useAudioTask } from "@/hooks/use-audio-task";
 import { AudioExampleButton, AudioPromptEditor, AudioSettingsPanel } from "@/components/audio-settings-panel";
-import { AudioButtonPrice, AudioPriceHint, useAudioPrice } from "@/components/audio-price-hint";
+import { AudioButtonPrice, AudioPriceHint, audioOutputLabel, useAudioPrice } from "@/components/audio-price-hint";
 import { ModelPicker } from "@/components/model-picker";
 import { useConfigStore, modelAudioTypeOf, selectableModelsByCapability } from "@/stores/use-config-store";
 import { cloudSession, CloudError } from "@/services/api/cloud";
@@ -20,7 +23,7 @@ import { mergeWorks, taskLabels, type Work } from "../../../../shared/works";
 import styles from "./audio-workbench.module.css";
 import workbenchStyles from "@/layouts/creation-workbench.module.css";
 
-export default function AudioPage() {
+export default function AudioPage({ home }: { home?: HomeEntry }) {
     const { message } = App.useApp();
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -30,14 +33,18 @@ export default function AudioPage() {
     const model = selectedModel ?? config.audioModel;
     const location = useLocation();
     const [reusedType, setReusedType] = useState<AudioModelType>();
-    const [speechDraft, setSpeech] = useState<SpeechInput>();
+    const localSpeech = useState<SpeechInput>();
+    const [speechDraft, setSpeech] = home?.speech ?? localSpeech;
     const speech = speechDraft || { ...defaultSpeechInput, voice: config.audioVoice };
-    const [music, setMusic] = useState<MusicInput>(() => structuredClone(defaultMusicInput));
-    const [title, setTitle] = useState("");
+    const localMusic = useState<MusicInput>(() => ({ ...defaultMusicInput }));
+    const [music, setMusic] = home?.music ?? localMusic;
+    const localTitle = useState("");
+    const [title, setTitle] = home?.title ?? localTitle;
     const [currentTaskId, setCurrentTaskId] = useState<string>();
     const [canvasWork, setCanvasWork] = useState<Work | null>(null);
     const [busy, setBusy] = useState(false);
-    const [pending, setPending] = useState<AudioSubmission | null>(null);
+    const localPending = useState<AudioSubmission | null>(null);
+    const [pending, setPending] = home?.audioPending ?? localPending;
     const [error, setError] = useState("");
     const [historyOpen, setHistoryOpen] = useState(false);
     const [guideOpen, setGuideOpen] = useState(false);
@@ -46,7 +53,9 @@ export default function AudioPage() {
     const type = modelAudioTypeOf(config, model);
     const formType = reusedType || type;
     const validSelection = type && (!reusedType || type === reusedType);
-    const input = formType === "gemini-tts" ? speech : music;
+    const input = formType === "gemini-tts"
+        ? home ? { ...speech, text: home.audioPrompt[0] } : speech
+        : home ? { ...music, description: home.audioPrompt[0] } : music;
     const { available } = useAudioPrice(model);
     const { task: currentTask, load, loading, error: taskError } = useAudioTask(currentTaskId);
     const submitted = Boolean(currentTaskId);
@@ -62,13 +71,17 @@ export default function AudioPage() {
             if (!current) return;
             const saved = task.request?.audio_input;
             if (task.capability !== "audio" || !saved) throw new Error("此任务没有可复用的音频参数");
+            home?.audioPrompt[1]("text" in saved ? saved.text : saved.description);
             if ("text" in saved) setSpeech(structuredClone(saved)); else setMusic(structuredClone(saved));
-            setReusedType(task.request!.audio_type); setModel(`${task.channel_id}::${task.model}`); setTitle(task.title || ""); setCurrentTaskId(undefined); submissionLocked.current = false;
+            const savedModel = `${task.channel_id}::${task.model}`;
+            if (home) updateConfig("audioModel", savedModel);
+            else { setReusedType(task.request!.audio_type); setModel(savedModel); }
+            setTitle(task.title || ""); setCurrentTaskId(undefined); submissionLocked.current = false;
             setError(task.status === "unknown" ? "原任务结果可能尚未确认；再次生成是新任务，可能重复计费。" : "");
         }).catch((error) => { if (current) setError(error.message); });
         return () => { current = false; };
     }, [taskId, location.key]);
-    const generate = async () => {
+    const generate = async (creation?: CreationContext) => {
         if (submissionLocked.current) return;
         submissionLocked.current = true; setBusy(true); setError("");
         let submission = pending;
@@ -77,24 +90,57 @@ export default function AudioPage() {
                 submission = { ...audioSubmission(config, model, input, title.trim()), submission_id: crypto.randomUUID() };
                 setPending(submission);
             }
-            const { canvasTaskId } = await submitAudio(submission, { checkExisting: Boolean(pending) });
-            setPending(null); setCurrentTaskId(canvasTaskId);
+            const { canvasTaskId } = await submitAudio(submission, { checkExisting: Boolean(pending), creation });
+            setPending(null);
+            if (home) { submissionLocked.current = false; home.audioTaskId[1](canvasTaskId); }
+            else setCurrentTaskId(canvasTaskId);
             message.success("已受理，音频将在后台生成");
         } catch (error) {
             submissionLocked.current = false;
             const definitive = error instanceof CloudError && error.status < 500;
             if (definitive) setPending(null);
             setError(`${error instanceof TypeError ? "网络连接中断，提交结果尚未确认" : error instanceof Error ? error.message : "提交失败"}${submission && !definitive ? "。请点击「确认原提交」，将查询或复用原提交标识，不创建新的生成意图。" : ""}`);
+            if (home) throw error;
         } finally { setBusy(false); }
     };
     const createSession = () => {
         submissionLocked.current = false;
-        setSpeech(undefined); setMusic(structuredClone(defaultMusicInput)); setTitle(""); setError(""); setReusedType(undefined); setCurrentTaskId(undefined);
+        home?.audioPrompt[1](""); setSpeech(undefined); setMusic(structuredClone(defaultMusicInput)); setTitle(""); setError(""); setReusedType(undefined); setCurrentTaskId(undefined);
         setSearchParams({}, { replace: true });
     };
     const changeInput = (next: AudioInput) => {
+        home?.audioPrompt[1]("text" in next ? next.text : next.description);
         if ("text" in next) { setSpeech(next); if (next.voice !== speech.voice) updateConfig("audioVoice", next.voice); } else setMusic(next);
     };
+    const guide = <Modal title={formType === "gemini-tts" ? "配音写作参考" : "音乐写作参考"} open={guideOpen} onCancel={() => setGuideOpen(false)} footer={null}>
+            <div className="space-y-3 text-sm leading-6">
+                {formType === "gemini-tts" ? <>
+                    <p>在同一个输入框中填写完整文案或对话剧本，也可写入语气、情绪和停顿要求。</p>
+                    <p>双人配音时，以已配置的角色名和冒号区分台词，剧本标记须与角色名一致。可先在参数栏修改角色名及音色，再填入示例。</p>
+                    <p className="text-muted-foreground">朗读指令与角色标记的实际处理由模型决定，请试听生成结果。</p>
+                    <AudioExampleButton className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-xs hover:bg-muted disabled:opacity-40" input={home ? { ...speech, text: home.audioPrompt[0] } : speech} disabled={busy || Boolean(pending) || submitted} onChange={(next) => { changeInput(next); setGuideOpen(false); }} />
+                </> : <>
+                    <p>在同一个输入框中描述曲风、乐器、情绪与节奏；歌曲模式可以直接写入歌词，纯音乐模式用于无人声作品。</p>
+                    <p>例如：温暖轻快的民谣，以木吉他和钢琴为主，节奏舒缓，表达出发时的期待。人声自然，副歌逐渐明亮。</p>
+                    <p>需要歌词时，可在描述后另起一行写出段落和歌词，例如：[主歌] 清晨的风吹过窗台…… [副歌] 带着微光向前走……</p>
+                    <p className="text-muted-foreground">完整描述会一起提交，歌词结构与演唱效果以模型实际生成为准。</p>
+                </>}
+            </div>
+        </Modal>;
+    if (home) return home.render({
+        kind: "audio", model, count: 1, generate, busy, unconfirmed: !!pending, disabled: !pending && (!validSelection || !available),
+        summary: [title, "text" in input ? input.mode === "duo" ? "双人配音 · " + input.speakers.map(s => s.name + " / " + s.voice).join(" · ") : "单人配音 · " + input.voice : input.mode === "instrumental" ? "纯音乐" : "歌曲"].filter(Boolean).join(" · "),
+        settings: <div className={workbenchStyles.quickParameters}>
+            <div className={styles.compactSettings}>
+                {formType && <AudioSettingsPanel type={formType} input={input} showBody={false} compact onChange={changeInput}/>}
+                <label className={styles.nameField}><span>名称</span><Input size="small" variant="borderless" aria-label="作品名称" value={title} onChange={e => setTitle(e.target.value)} placeholder="作品名称（可选）"/></label>
+            </div>
+        </div>,
+        notice: <>{error && <Alert type="warning" title={error}/>}{audioOutputLabel(formType)}
+            <button type="button" className="ml-3 inline-flex items-center gap-1 hover:text-foreground" onClick={() => setGuideOpen(true)}>
+                <BookOpen size={14}/>写作参考
+            </button>{guide}</>,
+    });
     return <div className="studio-workbench" onPlayCapture={onPlay}>
         <main className={`studio-stage ${styles.page} ${submitted ? workbenchStyles.workbench : ""}`}>
             <div className="studio-page-tools"><span>声音创作工作台</span><button className="studio-chip" disabled={busy || Boolean(pending)} onClick={createSession}><PenLine size={14} />新建创作</button></div>
@@ -130,29 +176,15 @@ export default function AudioPage() {
                 {submitted || (pending && !busy) ? <p role="status" className="!mb-0 mt-2 text-xs text-muted-foreground">{submitted ? `${actionLabel}，继续创作请点「新建创作」。` : "提交结果待确认，请点击发送图标确认原提交。"}</p> : null}
                 <details className={styles.billing}><summary>计费与输出说明</summary><AudioPriceHint model={model} type={formType} showPrice={false} /></details>
             </section>
-            {currentTaskId ? <section aria-label="本次生成结果" className={workbenchStyles.output}>
-                <header className="mb-3 flex items-center justify-between"><h2 className={styles.sectionTitle}><Headphones size={16} />本次生成</h2><Button type="text" size="small" icon={<RefreshCw size={13} />} loading={loading} onClick={() => void load().catch((error) => message.error(error.message))}>刷新</Button></header>
+            {currentTaskId ? <CreationResults kind="audio" status={currentTask ? actionLabel : taskError ? "状态读取失败" : "正在读取任务"} onHistory={() => setHistoryOpen(true)}
+                actions={<Button type="text" size="small" icon={<RefreshCw size={13} />} loading={loading} onClick={() => void load().catch((error) => message.error(error.message))}>刷新</Button>}>
                 {taskError ? <Alert className="mb-4" type="warning" title={taskError} /> : null}
                 {work ? <AudioWorkCard key={work.id} work={work} onRefresh={load} onCanvas={setCanvasWork} /> : loading ? <p role="status" className="text-sm text-muted-foreground">正在读取生成任务…</p> : null}
-            </section> : null}
+            </CreationResults> : null}
             <p className="studio-local-note">画布ONE · 创作数据按账号保存到云端</p>
         </main>
         {historyOpen ? <AudioHistoryDrawer canEdit={!busy && !pending} onClose={() => setHistoryOpen(false)} onEdit={(id) => { setSearchParams({ task: id }); setHistoryOpen(false); }} /> : null}
-        <Modal title={formType === "gemini-tts" ? "配音写作参考" : "音乐写作参考"} open={guideOpen} onCancel={() => setGuideOpen(false)} footer={null}>
-            <div className="space-y-3 text-sm leading-6">
-                {formType === "gemini-tts" ? <>
-                    <p>在同一个输入框中填写完整文案或对话剧本，也可写入语气、情绪和停顿要求。</p>
-                    <p>双人配音时，以已配置的角色名和冒号区分台词，剧本标记须与角色名一致。可先在参数栏修改角色名及音色，再填入示例。</p>
-                    <p className="text-muted-foreground">朗读指令与角色标记的实际处理由模型决定，请试听生成结果。</p>
-                    <AudioExampleButton className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-xs hover:bg-muted disabled:opacity-40" input={speech} disabled={busy || Boolean(pending) || submitted} onChange={(next) => { changeInput(next); setGuideOpen(false); }} />
-                </> : <>
-                    <p>在同一个输入框中描述曲风、乐器、情绪与节奏；歌曲模式可以直接写入歌词，纯音乐模式用于无人声作品。</p>
-                    <p>例如：温暖轻快的民谣，以木吉他和钢琴为主，节奏舒缓，表达出发时的期待。人声自然，副歌逐渐明亮。</p>
-                    <p>需要歌词时，可在描述后另起一行写出段落和歌词，例如：[主歌] 清晨的风吹过窗台…… [副歌] 带着微光向前走……</p>
-                    <p className="text-muted-foreground">完整描述会一起提交，歌词结构与演唱效果以模型实际生成为准。</p>
-                </>}
-            </div>
-        </Modal>
+        {guide}
         <WorkCanvasModal work={canvasWork} onClose={() => setCanvasWork(null)} />
     </div>;
 }

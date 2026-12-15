@@ -1,3 +1,4 @@
+import type { CreationContext } from "./creation-sessions";
 import { videoRequestBody } from "../../../../shared/video-request";
 import { canvasGenerationResult } from "./canvas";
 import axios from "axios";
@@ -17,7 +18,7 @@ import type { CanvasGenerationContext } from "./image";
 type VideoResponse = { id: string; status?: string; error?: string | { message?: string }; file?: UploadedFile };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
-type RequestOptions = { signal?: AbortSignal; canvasContext?: CanvasGenerationContext };
+type RequestOptions = { signal?: AbortSignal; canvasContext?: CanvasGenerationContext; creation?: CreationContext };
 type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
@@ -91,7 +92,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         Promise.all((options?.audios || []).map(async (audio) => audio.storageKey ? resolveMediaUrl(audio.storageKey, audio.url) : audio.url)),
     ]);
     const { mode, ratio, resolution, seconds, generateAudio, watermark } = settings;
-    const body = { ...videoRequestBody(modelOptionName(selectedModel), modelVideoConfigOf(config, selectedModel), prompt, { images, videos, audios }, { seconds, ratio, resolution, mode, generateAudio, watermark }), ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) };
+    const body = { ...videoRequestBody(modelOptionName(selectedModel), modelVideoConfigOf(config, selectedModel), prompt, { images, videos, audios }, { seconds, ratio, resolution, mode, generateAudio, watermark }), user_prompt: options?.creation ? prompt : undefined, creation_context: options?.creation, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) };
 
     try {
         const response = (await axios.post<ApiVideoResponse & { canvasTaskId?: string }>(aiApiUrl(requestConfig, "/contents/generations/tasks"), body, { headers: aiHeaders(requestConfig, "application/json"), signal: options?.signal })).data;
@@ -149,7 +150,7 @@ async function createPublicVideoTask(config: AiConfig, requestConfig: AiConfig, 
             return { url: await referenceUrl("media_files", audio, options) };
         })),
     ]);
-    const body = { ...videoRequestBody(modelOptionName(model), modelVideoConfigOf(config, model), prompt, { images: reference_images.map((image) => image.url), videos: reference_videos.map((video) => video.url), audios: reference_audios.map((audio) => audio.url) }, { seconds, ratio, mode, resolution, generateAudio, watermark, fastMode }), ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) };
+    const body = { ...videoRequestBody(modelOptionName(model), modelVideoConfigOf(config, model), prompt, { images: reference_images.map((image) => image.url), videos: reference_videos.map((video) => video.url), audios: reference_audios.map((audio) => audio.url) }, { seconds, ratio, mode, resolution, generateAudio, watermark, fastMode }), user_prompt: options?.creation ? prompt : undefined, creation_context: options?.creation, ...(options?.canvasContext ? { canvas_context: options.canvasContext } : {}) };
     try {
         const response = (await axios.post<ApiVideoResponse & { canvasTaskId?: string }>(aiApiUrl(requestConfig, "/videos"), body, { headers: aiHeaders(requestConfig, "application/json"), signal: options?.signal })).data;
         const created = unwrapVideoResponse(await canvasGenerationResult(response, options?.signal));

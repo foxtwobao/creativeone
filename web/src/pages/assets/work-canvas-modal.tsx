@@ -8,7 +8,9 @@ import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { CanvasNodeType } from "@/types/canvas";
 import { assetMedia, taskMedia, type Work, type WorkMedia } from "./works";
 
-export function WorkCanvasModal({ work, onClose }: { work: Work | null; onClose: () => void }) {
+export type CanvasResult = { kind: "image" | "video"; title: string; media: WorkMedia[] };
+
+export function WorkCanvasModal({ work, onClose }: { work: Work | CanvasResult | null; onClose: () => void }) {
     const projects = useCanvasStore((state) => state.projects);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const [target, setTarget] = useState("");
@@ -20,12 +22,14 @@ export function WorkCanvasModal({ work, onClose }: { work: Work | null; onClose:
         if (!work || !hydrated) return;
         setSaving(true);
         try {
-            const title = work.task?.title || work.asset?.title || work.assets[0]?.title || work.task!.model;
+            const { title, entries } = "media" in work ? { title: work.title, entries: work.media } : {
+                title: work.task?.title || work.asset?.title || work.assets[0]?.title || work.task!.model,
+                entries: work.kind === "text"
+                    ? [{ url: work.asset?.kind === "text" ? work.asset.data.content : work.task?.result?.text || "" }]
+                    : work.task ? taskMedia(work.task) : assetMedia(work.asset!),
+            };
             const type = { image: CanvasNodeType.Image, video: CanvasNodeType.Video, audio: CanvasNodeType.Audio, text: CanvasNodeType.Text }[work.kind];
-            const media = work.task ? taskMedia(work.task) : assetMedia(work.asset!);
-            const text = work.asset?.kind === "text" ? work.asset.data.content : work.task?.result?.text;
-            const entries: WorkMedia[] = work.kind === "text" ? [{ url: text || "" }] : media;
-            const nodes = await Promise.all(entries.map(async (item, index) => {
+            const nodes = await Promise.all(entries.map(async (item: WorkMedia, index) => {
                 const size = item;
                 const node = createCanvasNode(type, { x: 360 + index * 700, y: 300 }, { content: item.url, storageKey: "storageKey" in item ? item.storageKey : undefined, status: "success", bytes: item.bytes, mimeType: item.mimeType, durationMs: item.durationMs, naturalWidth: "width" in size ? size.width : undefined, naturalHeight: "height" in size ? size.height : undefined });
                 return { ...node, title, ...("width" in size && "height" in size && size.width && size.height ? fitNodeSize(size.width, size.height) : {}) };
@@ -39,7 +43,7 @@ export function WorkCanvasModal({ work, onClose }: { work: Work | null; onClose:
             await flushCanvasPersistence();
             if (Object.keys(useCloudStore.getState().errors).length) throw new Error("画布尚未保存成功，请先处理同步提示");
             onClose();
-            navigate(`/canvas/${id}`);
+            navigate(`/canvas/${id}${"media" in work ? "?node=" + encodeURIComponent(nodes[0].id) : ""}`);
         } catch (error) { message.error(error instanceof Error ? error.message : "添加失败"); }
         finally { setSaving(false); }
     };

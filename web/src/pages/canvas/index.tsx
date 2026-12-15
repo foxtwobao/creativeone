@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { startCreation } from "@/lib/canvas/start-creation";
+import { useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Drawer, Input, Select } from "antd";
 import { Bot, Download, FileUp, FolderOpen, LayoutGrid, LoaderCircle, PenLine, Plus, Send, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readZip } from "@/lib/zip";
+import { uploadMediaFile } from "@/services/file-storage";
 import { cloudApi } from "@/services/api/cloud";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
@@ -58,15 +60,8 @@ export default function CanvasPage() {
         if (creatingRef.current || uploading || !hydrated || withGoal && !prompt.trim()) return;
         creatingRef.current = true; setCreating(true);
         try {
-            const goal = prompt.trim();
-            if (withGoal) {
-                const available = await useServerAgentStore.getState().loadConfig();
-                if (!available.enabled || !available.models.includes(model)) throw new Error("全能助手或所选推理模型当前不可用，请重新选择");
-                if (available.inputCharacters && goal.length + attachments.reduce((sum, file) => sum + file.title.length + (file.kind === "text" ? file.text.length : 0), 0) > available.inputCharacters) throw new Error(`目标与附件正文合计最多 ${available.inputCharacters.toLocaleString("zh-CN")} 字符，请缩小内容，不会自动截断。`);
-            }
-            const projectId = await createProject(t("canvas.defaultTitle", { count: projects.length + 1 }));
-            if (withGoal) useServerAgentStore.setState({ open: true, entryGoal: { projectId, goal, model, attachments: [...attachments] } });
-            enterProject(projectId);
+            const title = t("canvas.defaultTitle", { count: projects.length + 1 });
+            enterProject(await (withGoal ? startCreation(title, prompt.trim(), model, attachments) : createProject(title)));
         } catch (error) {
             message.error(error instanceof Error ? error.message : "画布创建失败");
         } finally {
@@ -89,8 +84,13 @@ export default function CanvasPage() {
                 for (const item of project.files) {
                     if (uploaded.has(item.storageKey)) continue;
                     const blob = zip.get(item.path)!;
+                    const file = blob.slice(0, blob.size, item.mimeType);
+                    if (item.mimeType === "application/octet-stream") {
+                        uploaded.set(item.storageKey, await uploadMediaFile(file));
+                        continue;
+                    }
                     const form = new FormData();
-                    form.set("file", blob.slice(0, blob.size, item.mimeType), "canvas-media");
+                    form.set("file", file, "canvas-media");
                     uploaded.set(item.storageKey, await cloudApi("/files/canvas-import", { method: "POST", body: form }));
                 }
             }
@@ -114,12 +114,6 @@ export default function CanvasPage() {
             if (inputRef.current) inputRef.current.value = "";
         }
     };
-
-    useEffect(() => {
-        const load = () => { if (!document.hidden) void useCanvasStore.getState().load().catch((error) => message.error(error.message)); };
-        load(); window.addEventListener("focus", load);
-        return () => window.removeEventListener("focus", load);
-    }, [message]);
 
     const libraryActions = (
         <div className="flex flex-wrap items-center gap-2">

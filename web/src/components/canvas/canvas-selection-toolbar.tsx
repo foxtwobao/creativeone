@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { Group, Ungroup } from "lucide-react";
-import { Tooltip } from "antd";
+import { AlignStartVertical, ChevronDown, Group, Ungroup } from "lucide-react";
+import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { arrangements, arrangementTargets, type Arrangement } from "@/lib/canvas/align-selection";
 import { nodeBounds } from "@/lib/canvas/canvas-node-geometry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
@@ -16,6 +17,7 @@ export function CanvasSelectionToolbar({
     showToolbar,
     canGroup,
     canUngroup,
+    onArrange,
     onGroup,
     onUngroup,
 }: {
@@ -24,6 +26,7 @@ export function CanvasSelectionToolbar({
     showToolbar: boolean;
     canGroup: boolean;
     canUngroup: boolean;
+    onArrange: (mode: Arrangement) => void;
     onGroup: () => void;
     onUngroup: () => void;
 }) {
@@ -36,7 +39,8 @@ export function CanvasSelectionToolbar({
     const top = viewport.y + bounds.top * viewport.k - SELECTION_PAD;
     const width = (bounds.right - bounds.left) * viewport.k + SELECTION_PAD * 2;
     const height = (bounds.bottom - bounds.top) * viewport.k + SELECTION_PAD * 2;
-    const showActions = showToolbar && (canGroup || canUngroup);
+    const count = arrangementTargets(nodes).length;
+    const showActions = showToolbar && (canGroup || canUngroup || count >= 2);
 
     return (
         <>
@@ -58,11 +62,21 @@ export function CanvasSelectionToolbar({
             </svg>
             {showActions ? (
                 <div
-                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-black/10 bg-white text-[15px] text-[#242529] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
-                    style={{ left: left + width / 2, top: top - 8 }}
+                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-border bg-background text-sm text-foreground shadow-sm"
+                    style={{ left: left + width / 2, top: Math.max(56, top - 8) }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
+                    {count >= 2 && <Dropdown trigger={["click"]} menu={{
+                        items: Object.entries(arrangements).map(([key, label]) => ({
+                            key, label, disabled: count < 3 && (key === "horizontal" || key === "vertical"),
+                        })),
+                        onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); onArrange(key as Arrangement); },
+                    }}>
+                        <button type="button" className="mx-1 flex h-9 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 hover:bg-accent">
+                            <AlignStartVertical size={16}/>对齐<ChevronDown size={14}/>
+                        </button>
+                    </Dropdown>}
                     {canGroup ? <SelectionAction title={t("canvas.nodeToolbar.groupTitle")} label={t("canvas.nodeToolbar.group")} icon={<Group className="size-4" />} onClick={onGroup} /> : null}
                     {canUngroup ? <SelectionAction title={t("canvas.nodeToolbar.ungroupTitle")} label={t("canvas.nodeToolbar.ungroup")} icon={<Ungroup className="size-4" />} onClick={onUngroup} /> : null}
                 </div>
@@ -73,9 +87,9 @@ export function CanvasSelectionToolbar({
 
 function SelectionAction({ title, label, icon, onClick }: { title: string; label: string; icon: ReactNode; onClick: () => void }) {
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2}>
             <button type="button" className="group relative flex h-12 items-center whitespace-nowrap px-1.5" onClick={onClick} aria-label={title}>
-                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition group-hover:bg-[#f0f0f1]">
+                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition group-hover:bg-accent">
                     {icon}
                     <span>{label}</span>
                 </span>

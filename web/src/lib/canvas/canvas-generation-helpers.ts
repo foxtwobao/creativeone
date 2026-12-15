@@ -1,3 +1,5 @@
+import { PANORAMA_NODE } from "../../../../shared/director";
+import { imageSizeFor } from "../../../../shared/image-size";
 import { defaultConfig, modelImageProfileOf, imageModelSelectionPatch, resolveModelForCapability, modelVideoTypeOf, modelVideoProfileOf, videoModelSelectionPatch, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl } from "@/services/image-storage";
@@ -48,7 +50,7 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
             const metadata = node.metadata;
             const content = metadata?.content;
             if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) return { ...node, metadata: { ...metadata, content: await resolveMediaUrl(metadata.storageKey, content) } };
-            if (node.type !== CanvasNodeType.Image || !metadata || !content) return node;
+            if ((node.type !== CanvasNodeType.Image && node.type !== PANORAMA_NODE) || !metadata || !content) return node;
             const images = await Promise.all(
                 (metadata.images || []).map(async (image) => {
                     if (!image.content) return image;
@@ -100,6 +102,8 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
     const model = mode === "audio" ? node?.metadata?.model || config.audioModel : resolveModelForCapability(config, node?.metadata?.model, mode);
     const imageProfile = mode === "image" ? modelImageProfileOf(config, model) : undefined;
+    const panoramaSize = node?.type === PANORAMA_NODE && imageProfile?.ratios.includes("2:1")
+        ? imageSizeFor(imageProfile, imageProfile.resolutions[0], "2:1") : undefined;
     const veo = mode === "video" && modelVideoTypeOf(config, model) === "veo" ? modelVideoProfileOf(config, model) : null;
     return {
         ...config,
@@ -107,7 +111,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         audioInput: node?.metadata?.audioInput || defaultAudioInput(modelAudioTypeOf(config, node?.metadata?.model || config.audioModel)),
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || imageProfile?.defaults.quality || config.quality || defaultConfig.quality,
-        size: mode === "image" ? node?.metadata?.size || imageProfile?.defaults.size || config.size || defaultConfig.size : config.size,
+        size: mode === "image" ? node?.metadata?.size || panoramaSize || imageProfile?.defaults.size || config.size || defaultConfig.size : config.size,
         videoSize: node?.metadata?.videoSize || (veo ? "16:9" : config.videoSize || defaultConfig.videoSize),
         background: node?.metadata?.background ?? imageProfile?.defaults.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds ?? config.videoSeconds ?? defaultConfig.videoSeconds,

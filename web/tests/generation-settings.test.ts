@@ -443,3 +443,14 @@ test("maintained image profiles drive workbench options, canvas defaults and mod
     const node = { id: "image", type: "image", title: "画面", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { model } };
     expect(canvas.buildGenerationConfig(configured, node, "image")).toMatchObject({ model, quality: "custom-quality", size: "1:1" });
 });
+
+test("个人参数只隐藏未选中的选项，不改变模型能力或清空选项", async () => {
+    const { visibleChoices } = await import("@/stores/use-config-store");
+    expect(visibleChoices(["low","high","auto"],"low,high","high")).toEqual(["high","auto"]);
+    expect(visibleChoices(["720"],"720","1080")).toEqual(["720"]);
+    const model="models::gpt-image";
+    const before=images.imageSettingsForModel({...config, quality:"high"},model);
+    const after=images.imageSettingsForModel({...config,quality:"high",hiddenImageQuality:"high,low"},model);
+    expect(after.qualities.map(option=>option.value)).toEqual(before.qualities.filter(option=>option.value!=="low").map(option=>option.value));
+    expect(after.profile).toEqual(before.profile);
+});

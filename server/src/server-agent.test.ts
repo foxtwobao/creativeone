@@ -14,9 +14,9 @@ if (!database || !new URL(database).pathname.endsWith("_test")) throw new Error(
 Object.assign(process.env,{DATABASE_URL:database,APP_ORIGIN:"http://localhost:3001",APP_ORIGINS:'["http://localhost:3001"]',APP_DOMAIN_SUFFIXES:"",IDONE_ISSUER:"https://idone.test",IDONE_DISCOVERY_URL:"",IDONE_ALLOW_HTTP:"false",ONE_NAVIGATION_CONFIG:"",IDONE_CLIENT_ID:"test",IDONE_CLIENT_SECRET:"test",ADMIN_SUBJECTS:randomUUID(),ENHANCER_BASE_URL:"https://enhancer.test",ENHANCER_APP_CREDENTIAL:"test",TOKENONE_BASE_URL:"https://tokenone.test"});
 const {db,initializeDatabase,transaction}=await import("./db.js");
 const {applyCanvasCommand,findCanvasProject}=await import("./business.js");
-const {acceptRun,inputRun,confirmRun,cancelRun}=await import("./agent/routes.js");
+const {acceptRun,inputRun,confirmRun,cancelRun,reviseGeneration}=await import("./agent/routes.js");
 const {executeAgentRun,scanAgentRuns,settleTaskWait}=await import("./agent/worker.js");
-const {lockRun,readThread,saveReceipt}=await import("./agent/state.js");
+const {lockRun,readThread,saveReceipt,digest}=await import("./agent/state.js");
 const {executeTool,toolArgumentErrors,toolSchemas}=await import("./agent/tools.js");
 const {agentDecision}=await import("./agent/model.js");
 const {readAgentConfig,readAgentSettings,saveAgentSettings}=await import("./agent/config.js");
@@ -27,11 +27,11 @@ let imageChannel:string;
 const responses:any[]=[];
 const fixture=mockAgentModel(responses);
 const record=async (id:string) => (await db.query("SELECT * FROM agent_runs WHERE id=$1",[id])).rows[0];
-async function setup() {
+async function setup(director=false) {
     const user=randomUUID(),project=randomUUID(),thread=randomUUID(),source=randomUUID();
     await db.query("INSERT INTO users VALUES($1::uuid,'https://idone.test',$1::text,$2,true,'test','test','')",[user,`${user}@example.test`]);
     await db.query("INSERT INTO canvas_projects(id,user_id,title) VALUES($1,$2,'Agent 测试')",[project,user]);
-    const current=await transaction(client => applyCanvasCommand(user,project,{operationId:randomUUID(),baseRevision:1,command:{type:"edit_project",graphEdits:[{type:"put_node",node:{id:source,type:"text",title:"剧本",position:{x:0,y:0},width:300,height:200,metadata:{content:"小猫回家"}}}]}},client));
+    const current=await transaction(client => applyCanvasCommand(user,project,{operationId:randomUUID(),baseRevision:1,command:{type:"edit_project",graphEdits:[{type:"put_node",node:{id:source,type:director ? "director-desk:studio" : "text",title:director ? "导演台" : "剧本",position:{x:0,y:0},width:300,height:200,metadata:director ? {} : {content:"小猫回家"}}}]}},client));
     await db.query("INSERT INTO agent_threads(id,user_id,project_id,title) VALUES($1,$2,$3,'测试会话')",[thread,user,project]);
     const input={submissionId:randomUUID(),goal:"先拆镜并准备图片，确认后生成",selectedNodeIds:[source],model:"agent-model",baseRevision:current.contentRevision,baseGenerationRevision:current.generationRevision};
     const accepted=await acceptRun(user,thread,input);
@@ -358,6 +358,76 @@ test("automatic summaries preserve full history, current selection and recent co
     const steps=(await db.query("SELECT kind,status FROM agent_steps WHERE run_id=$1 ORDER BY step",[ctx.id])).rows;assert.deepEqual(steps,[{kind:"compaction",status:"finished"},{kind:"decision",status:"finished"}]);assert.equal(Number(run.token_count),50);
     const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"继续当前创作"});const continued=await record(next.id);assert.ok(await nativeCheckpoint(ctx));assert.equal(continued.context.length,0);await cancelRun(ctx.user,next.id);
 });
+test("an existing canvas session keeps its original tools when group membership is introduced",async()=>{
+    const ctx=await setup();
+    await seedNativeHistory(ctx,[{role:"user",content:"先前的输入"},{role:"assistant",content:"原会话"}]);
+    const {creativePiTools}=await import("./agent/pi-tools.js");
+    const signature=digest(creativePiTools(async()=>({content:[]})).filter(t=>t.name!=="set_group_members").map(({name,description,parameters})=>({name,description,parameters})));
+    await db.query("UPDATE agent_pi_sessions SET signature=$2 WHERE thread_id=$1",[ctx.thread,signature]);
+    responses.push(modelText("已收到"));await executeAgentRun(ctx.id);
+    assert.equal((await record(ctx.id)).status,"completed");
+    const request=fixture.requests.at(-1);
+    assert.ok(request.tools.some((t:any)=>t.name==="create_group"));
+    assert.ok(!request.tools.some((t:any)=>t.name==="set_group_members"));
+    assert.match(JSON.stringify(request.input),/先前的输入/);
+});
+test("personal direction and optional reasoning apply only to the selected submission",async()=>{
+    const ctx=await setup();responses.push(modelText("收到"));await executeAgentRun(ctx.id);
+    const before=fixture.requests.length;
+    const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"做海报",style:"胶片色彩",effort:"medium"});
+    const message:any=modelText("已记录");
+    message.output.unshift({type:"reasoning",id:"rs_test",summary:[{type:"summary_text",text:"公开说明"}],encrypted_content:"private-encrypted"});
+    responses.push(message);await executeAgentRun(next.id);
+    const detail=(await db.query("SELECT detail FROM agent_items WHERE turn_id=$1 AND role='assistant'",[next.id])).rows[0].detail;
+    assert.equal(detail.summary,"公开说明");assert.ok(detail.outputMs>0);
+    assert.ok(!JSON.stringify(detail).includes("private-encrypted"));
+    assert.equal((await record(next.id)).status,"completed");
+    assert.equal(fixture.requests[before].reasoning.effort,"medium");
+    assert.match(JSON.stringify(fixture.requests[before].input),/胶片色彩/);
+    assert.ok(!fixture.requests[before-1].reasoning);
+});
+test("confirmation preference pauses Pi before compression, explicit approval uses the same threshold",async()=>{
+    const ctx=await setup();
+    await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"OLD"+i+"x".repeat(80000)},{role:"assistant",content:"已处理"+i}]).flat());
+    const entries=await nativeEntries(ctx.thread),last=entries.findLast(e=>e.type==="message"&&e.message.role==="assistant");
+    last.message.usage={input:260001,cacheRead:0,cacheWrite:0,output:4,totalTokens:260005,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+    await db.query("UPDATE agent_pi_entries SET body=$3 WHERE thread_id=$1 AND entry_id=$2",[ctx.thread,last.id,JSON.stringify(last)]);
+    await db.query("UPDATE agent_runs SET input=input||$2::jsonb WHERE id=$1",[ctx.id,{confirmCompression:true}]);
+    const before=fixture.requests.length;await executeAgentRun(ctx.id);
+    const paused=await record(ctx.id);
+    assert.equal(paused.wait.type,"confirm_compression");assert.equal(fixture.requests.length,before);
+    await inputRun(ctx.user,ctx.id,{waitVersion:paused.wait_version,action:"retry_compaction"});
+    responses.push(modelText("早期内容摘要"),modelText("继续处理"));await executeAgentRun(ctx.id);
+    assert.equal((await record(ctx.id)).status,"completed");assert.equal(fixture.requests.length,before+2);
+    assert.equal((await nativeCheckpoint(ctx)).tokensBefore,260005);
+});
+test("short history manual compression leaves the thread available and makes no billable request",async()=>{
+    const ctx=await setup();responses.push(modelText("短回复"));await executeAgentRun(ctx.id);
+    const before=fixture.requests.length;
+    const run=await acceptRun(ctx.user,ctx.thread,{model:ctx.input.model,submissionId:randomUUID(),compactAfter:ctx.id});
+    await executeAgentRun(run.id);
+    assert.equal((await record(run.id)).status,"failed");
+    assert.equal(fixture.requests.length,before);
+    const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),goal:"继续交谈"});
+    responses.push(modelText("继续"));await executeAgentRun(next.id);
+    assert.equal((await record(next.id)).status,"completed");
+    assert.ok(!JSON.stringify(fixture.requests.at(-1).input).includes("请求压缩上下文"));
+});
+test("manual Pi compression invokes only the summary and is idempotent",async()=>{
+    const ctx=await setup();
+    await seedNativeHistory(ctx,Array.from({length:5},(_,i)=>[{role:"user",content:"OLD"+i+"x".repeat(80000)},{role:"assistant",content:"已处理"+i}]).flat());
+    responses.push(modelText("收到"));await executeAgentRun(ctx.id);
+    const before=fixture.requests.length;
+    const request={model:ctx.input.model,submissionId:randomUUID(),compactAfter:ctx.id};
+    const next=await acceptRun(ctx.user,ctx.thread,request);
+    responses.push(modelText("早期内容摘要"));await executeAgentRun(next.id);
+    assert.equal((await record(next.id)).status,"completed");
+    assert.equal(fixture.requests.length,before+1);
+    assert.equal(Object.hasOwn(fixture.requests[before],"tools"),false);
+    assert.ok(await nativeCheckpoint(ctx));
+    assert.equal((await acceptRun(ctx.user,ctx.thread,request)).id,next.id);
+    await assert.rejects(()=>acceptRun(ctx.user,ctx.thread,{...request,submissionId:randomUUID()}),{code:"AGENT_WAIT_CHANGED"});
+});
 test("Pi provider usage triggers compaction even when serialized history looks smaller",async()=>{
     const ctx=await setup(),context=Array.from({length:5},(_,index)=>[{role:"user",content:`OLD_ROUND_${index}:`+"x".repeat(80000)},{role:"assistant",content:`已处理第 ${index} 轮`}]).flat();
     await seedNativeHistory(ctx,context);
@@ -483,7 +553,8 @@ test("text tool schemas expose the two node shapes and identify misplaced storyb
 test("all Agent tools send closed strict schemas with nullable optionals and explicit action enums",async () => {
     const ctx=await setup();responses.push(modelText("工具定义巡检"));await executeAgentRun(ctx.id);assert.equal((await record(ctx.id)).status,"completed");
     const definitions=fixture.requests.at(-1).tools;
-    assert.equal(definitions.length,Object.keys(toolSchemas).length);
+    const {toolAllowed}=await import("./agent/tools.js");
+    assert.deepEqual(definitions.map((tool:any)=>tool.name).sort(),Object.keys(toolSchemas).filter(name=>toolAllowed(name,false)).sort());
     for(const name of ["read_nodes","read_node_images"]){const definition=definitions.find((tool:any)=>tool.name===name);assert.deepEqual(Object.keys(definition.parameters.properties),["nodeIds"]);assert.deepEqual(definition.parameters.required,["nodeIds"]);assert.equal(definition.strict,true);}
     assert.match(definitions.find((tool:any)=>tool.name==="workbench_image_generate").description,/仅在用户明确要求.*图片工作台/);
     assert.match(definitions.find((tool:any)=>tool.name==="workbench_image_generate").description,/画布内生图请使用 prepare_media_nodes 和 submit_generation/);
@@ -902,6 +973,27 @@ test("rename and group operations reuse existing canvas entities and preserve so
     await recordedTool(ctx,"read_nodes",{nodeIds:project.nodes.map((node:any)=>node.entityId)});await recordedTool(ctx,"ungroup_nodes",{nodeIds:[group.id]});project=await findCanvasProject(ctx.user,ctx.project);assert.equal(project.nodes.length,2);assert.deepEqual(project.nodes.map((node:any)=>node.position),beforePositions);assert.ok(project.nodes.every((node:any)=>!node.metadata?.groupId));
     responses.push(modelText("分组和改名完成"));await executeAgentRun(ctx.id);assert.equal((await record(ctx.id)).status,"completed");
 });
+test("group membership is confirmed in place and preserves detached content and links",async()=>{
+    const ctx=await setup();
+    const text=await recordedTool(ctx,"create_text_nodes",{nodes:[{title:"第二节点",text:"保留正文",sourceNodeIds:[ctx.source]}]});
+    await recordedTool(ctx,"read_nodes",{nodeIds:[ctx.source,text.nodes[0].id]});
+    const grouped=await recordedTool(ctx,"create_group",{nodeIds:[ctx.source,text.nodes[0].id],title:"第一幕"});
+    const group=grouped.nodes.find((n:any)=>n.type==="group");
+    await recordedTool(ctx,"read_nodes",{nodeIds:grouped.nodes.map((n:any)=>n.id)});
+    const before=await findCanvasProject(ctx.user,ctx.project);
+    await assert.rejects(()=>recordedTool(ctx,"set_group_members",{groupId:group.id,nodeIds:[group.id]}),{code:"AGENT_GROUP_MEMBERS_INVALID"});
+    responses.push(modelTool("set_group_members",{groupId:group.id,nodeIds:[ctx.source]}));
+    await executeAgentRun(ctx.id);
+    const run=await record(ctx.id);
+    assert.equal(run.status,"waiting_confirmation");
+    assert.deepEqual(await findCanvasProject(ctx.user,ctx.project),before);
+    await confirmRun(ctx.user,ctx.id,{waitVersion:run.wait_version,approve:true});
+    responses.push(modelText("已调整"));await executeAgentRun(ctx.id);
+    const after=await findCanvasProject(ctx.user,ctx.project);
+    assert.deepEqual(after.connections,before.connections);
+    assert.equal(after.nodes.find((n:any)=>n.metadata?.content==="保留正文").metadata.groupId,undefined);
+    assert.equal(after.nodes.find((n:any)=>n.id===ctx.source).metadata.groupId,before.nodes.find((n:any)=>n.type==="group").id);
+});
 test("deletions pause before effects, rejection keeps data and accepted group deletion releases members",async () => {
     const ctx=await setup(),text=await recordedTool(ctx,"create_text_nodes",{nodes:[{title:"第二节点",text:"保留正文",sourceNodeIds:[ctx.source]}]});await recordedTool(ctx,"read_nodes",{nodeIds:[ctx.source,text.nodes[0].id]});const grouped=await recordedTool(ctx,"create_group",{nodeIds:[ctx.source,text.nodes[0].id],title:"保留成员"});const group=grouped.nodes.find((node:any)=>node.type==="group");await recordedTool(ctx,"read_nodes",{nodeIds:grouped.nodes.map((node:any)=>node.id)});
     responses.push(modelTool("delete_nodes",{nodeIds:[group.id]}));await executeAgentRun(ctx.id);let run=await record(ctx.id);assert.equal(run.wait.type,"canvas_edit");assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes.length,3);await confirmRun(ctx.user,ctx.id,{waitVersion:run.wait_version,approve:false});responses.push(modelTool("delete_nodes",{nodeIds:[group.id]}));await executeAgentRun(ctx.id);run=await record(ctx.id);assert.equal(run.status,"waiting_confirmation");assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes.length,3);
@@ -1255,7 +1347,8 @@ test("admin settings require admin rights, validate complete boundaries and reje
         assert.deepEqual(writes.map(result=>result.status).sort(),[200,409]);
         assert.equal((await readAgentSettings()).revision,original.revision+1);
         const visible=(await api.call(randomUUID(),"GET","/agent/config")).body;
-        assert.deepEqual(Object.keys(visible).sort(),["enabled","imageModels","inputCharacters","models","pollIntervalMs","protocolVersion"].sort());assert.equal(JSON.stringify(visible).includes("revision"),false);
+        assert.deepEqual(visible.context,{minimum:original.recentContextTokens+2*original.summaryTokens+1,maximum:original.contextTokens+original.summaryTokens,reserve:original.summaryTokens});
+        assert.deepEqual(Object.keys(visible).sort(),["context","enabled","imageModels","inputCharacters","models","pollIntervalMs","protocolVersion"].sort());assert.equal(JSON.stringify(visible).includes("revision"),false);
     }finally{await saveAgentSettings({...original,revision:(await readAgentSettings()).revision});await api.close();}
 });
 test("missing database settings stay off and environment JSON cannot override database configuration",async()=>{
@@ -1514,4 +1607,201 @@ test("common Agent canvas commands update the fingerprints of their own tracked 
 test("automatic source planning never reuses an approval to overwrite edited user text",async()=>{
     const ctx=await setup();responses.push(modelTool("update_text_node",{nodeId:ctx.source,content:"提议的修改正文"}));await executeAgentRun(ctx.id);let run=await record(ctx.id);assert.equal(run.wait.type,"canvas_edit");await confirmRun(ctx.user,ctx.id,{waitVersion:run.wait_version,approve:true});await changeSource(ctx,"用户自行修改的新正文");await executeAgentRun(ctx.id);run=await record(ctx.id);assert.equal(run.status,"queued");assert.equal(run.wait,null);assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes[0].metadata.content,"用户自行修改的新正文");
     responses.push(modelTool("update_text_node",{nodeId:ctx.source,content:"基于新正文重新提议的修改"}));await executeAgentRun(ctx.id);run=await record(ctx.id);assert.equal(run.status,"waiting_confirmation");assert.equal(run.wait.manifest.nodes[0].beforeContent,"用户自行修改的新正文");assert.notEqual(run.wait.approved,true);assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes[0].metadata.content,"用户自行修改的新正文");await cancelRun(ctx.user,ctx.id);
+});
+
+test("director read, strict camera plan, confirmation, retry and scene conflict",async () => {
+    const ctx=await setup(true);
+    const shot={name:"正面",targetObjectId:"char_default_a",distance:3,height:1.4,angle:0,fov:50};
+    const plan={nodeId:ctx.source,shots:[shot,{...shot,name:"侧面",angle:90}]};
+    const read=()=>modelTool("read_nodes",{nodeIds:[ctx.source]});
+    const project=()=>findCanvasProject(ctx.user,ctx.project);
+    responses.push(read(),modelTool("add_director_cameras",plan));
+    await executeAgentRun(ctx.id);
+    const run=await record(ctx.id);
+    assert.equal(run.status,"waiting_confirmation");
+    assert.equal(run.wait.manifest.cameras.length,2);
+    assert.equal((await project()).nodes[0].metadata?.directorScene,undefined);
+    const request=fixture.requests.at(-1);
+    assert.match(JSON.stringify(request.input),/char_default_a/);
+    assert.equal(request.tools.find((tool:any)=>tool.name==="add_director_cameras").strict,true);
+    assert.equal(toolSchemas.add_director_cameras.safeParse({...plan,shots:[{...shot,angle:"90"}]}).success,false);
+    await confirmRun(ctx.user,ctx.id,{waitVersion:run.wait_version,approve:true});
+    responses.push(modelText("机位已追加"));await executeAgentRun(ctx.id);
+    const after=await project(),scene=after.nodes[0].metadata.directorScene.project;
+    assert.equal(scene.objects.length,4);
+    assert.equal(scene.cameras.length,3);
+    assert.equal(scene.cameras[2].transform.position[0],3);
+    const repeat=await anotherRun(ctx);
+    responses.push(read(),modelTool("add_director_cameras",plan),modelText("已复用"));await executeAgentRun(repeat.id);
+    assert.equal((await record(repeat.id)).status,"completed");
+    assert.equal((await project()).nodes[0].metadata.directorScene.project.cameras.length,3);
+    const change=await anotherRun(ctx);
+    responses.push(read(),modelTool("add_director_cameras",{...plan,shots:[{...shot,angle:180}]}));await executeAgentRun(change.id);
+    const pending=await record(change.id);
+    await transaction(client=>applyCanvasCommand(ctx.user,ctx.project,{operationId:randomUUID(),baseRevision:Number(after.content_revision),baseGenerationRevision:Number(after.generation_revision),command:{type:"edit_project",graphEdits:[{type:"put_node",node:{...after.nodes[0],title:"已修改"}}]}},client));
+    await assert.rejects(()=>confirmRun(ctx.user,change.id,{waitVersion:pending.wait_version,approve:true}),{code:"AGENT_CONFIRMATION_CHANGED"});
+});
+
+test("revising a media draft invalidates its original confirmation without generating",async()=>{
+    const ctx=await setup(),target=await prepare(ctx);
+    responses.push(modelTool("submit_generation",{nodeIds:[target.id]}));
+    await executeAgentRun(ctx.id);
+    const old=await record(ctx.id);
+    assert.equal(old.status,"waiting_confirmation");
+    const edit={waitVersion:old.wait_version,nodeId:target.id,prompt:"修改为红色",model:"image-model",references:[],parameters:{size:"1024x1024",quality:"auto"}};
+    await reviseGeneration(ctx.user,ctx.id,edit);
+    const updated=await record(ctx.id);
+    assert.equal(updated.status,"waiting_confirmation");
+    assert.equal(updated.wait.manifest.nodes[0].prompt,edit.prompt);
+    assert.notEqual(updated.wait.manifest.hash,old.wait.manifest.hash);
+    await assert.rejects(confirmRun(ctx.user,ctx.id,{waitVersion:old.wait_version,approve:true}));
+    assert.equal((await db.query("SELECT id FROM generation_tasks WHERE user_id=$1",[ctx.user])).rowCount,0);
+    await confirmRun(ctx.user,ctx.id,{waitVersion:updated.wait_version,approve:true});
+});
+
+test("Pi uses a creation session and submits only the reviewed version to its timeline",async()=>{
+    const ctx=await setup(),session=randomUUID();
+    await cancelRun(ctx.user,ctx.id);
+    await db.query("INSERT INTO creation_sessions(user_id,id,thread_id) VALUES($1,$2,$3)",[ctx.user,session,ctx.thread]);
+    const input={...ctx.input,submissionId:randomUUID(),goal:"生成图片"};
+    const {id}=await acceptRun(ctx.user,ctx.thread,input);
+    responses.push(modelTool("workbench_image_generate",{model:"image-model",prompt:"第一版",parameters:{}}));
+    await executeAgentRun(id);
+    const old=await record(id);
+    assert.equal(old.wait.type,"workbench");
+    const change={model:"image-model",prompt:"第二版",parameters:{},count:2,references:[],waitVersion:old.wait_version};
+    await reviseGeneration(ctx.user,id,change);
+    await assert.rejects(confirmRun(ctx.user,id,{waitVersion:old.wait_version,approve:true}));
+    const revised=await record(id);
+    assert.equal(revised.wait.manifest.prompt,"第二版");
+    await confirmRun(ctx.user,id,{waitVersion:revised.wait_version,approve:true});
+    responses.push(modelText("等待结果"));await executeAgentRun(id);
+    const tasks=(await db.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND creation_session_id=$2 ORDER BY creation_slot",[ctx.user,session])).rows;
+    assert.deepEqual(tasks.map(t=>[t.creation_slot,t.request.user_prompt]),[[0,"第二版"],[1,"第二版"]]);
+    assert.equal(tasks[0].creation_turn_id,tasks[1].creation_turn_id);
+    await db.query("UPDATE generation_tasks SET status='succeeded',result=$2 WHERE id=$1",[tasks[1].id,{data:[{url:"/api/files/image_files/second"}]}]);
+    await db.query("UPDATE generation_tasks SET status='succeeded' WHERE id=$1",[tasks[0].id]);
+    await transaction(async client=>settleTaskWait(client,await lockRun(client,id,ctx.user)));
+    responses.push(modelText("已完成"));await executeAgentRun(id);
+    assert.equal((await record(id)).status,"completed");
+    const follow=await acceptRun(ctx.user,ctx.thread,{...input,submissionId:randomUUID(),goal:"改成夜景"});
+    assert.equal((await record(follow.id)).model_config.creationFiles[0].url,"/api/files/image_files/second");
+});
+
+test("creation Pi sends scoped tools, saves a plan and confirms only the revised audio",async()=>{
+    const ctx=await setup(),session=randomUUID();
+    await cancelRun(ctx.user,ctx.id);
+    await db.query("INSERT INTO creation_sessions(user_id,id,thread_id) VALUES($1,$2,$3)",[ctx.user,session,ctx.thread]);
+    const {id}=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID(),selectedNodeIds:[],goal:"先制作配音再做视频"});
+    const steps=[{title:"生成配音",status:"in_progress"},{title:"生成视频",status:"pending"}];
+    const audioInput={mode:"single",text:"开场",voice:"Kore",speakers:[{name:"甲",voice:"Kore"},{name:"乙",voice:"Puck"}]};
+    const index=fixture.requests.length;
+    responses.push(modelTool("update_plan",{steps}),modelTool("workbench_audio_generate",{model:"audio-model",parameters:{audioInput}}));
+    await executeAgentRun(id);
+    const first=fixture.requests[index],names=first.tools.map((tool:any)=>tool.name);
+    assert.ok(names.includes("update_plan")&&names.includes("workbench_audio_generate")&&names.includes("read_creation_images"));
+    assert.ok(!names.includes("prepare_media_nodes")&&!names.includes("submit_generation")&&!names.includes("site_navigate"));
+    assert.doesNotMatch(JSON.stringify(first.tools),/仅在用户明确要求打开/);
+    const strict=(schema:any)=>{
+        if(!schema||typeof schema!=="object")return;
+        if(schema.properties){
+            assert.equal(schema.additionalProperties,false);
+            assert.deepEqual(schema.required,Object.keys(schema.properties));
+        }
+        for(const child of Object.values(schema))strict(child);
+    };
+    for(const tool of first.tools){assert.equal(tool.strict,true);strict(tool.parameters);}
+    const thread=await readThread(ctx.user,ctx.thread);
+    assert.deepEqual(thread.items.find(item=>item.text==="update_plan")?.detail.result.steps,steps);
+    const run=await record(id);
+    assert.equal(run.wait.manifest.kind,"audio");
+    assert.equal((await db.query("SELECT id FROM generation_tasks WHERE user_id=$1",[ctx.user])).rowCount,0);
+    await reviseGeneration(ctx.user,id,{waitVersion:run.wait_version,model:"audio-model",prompt:"修改稿",references:[],parameters:{audioInput:{...audioInput,text:"修改稿",mode:"duo"}}});
+    await assert.rejects(confirmRun(ctx.user,id,{waitVersion:run.wait_version,approve:true}));
+    await confirmRun(ctx.user,id,{waitVersion:(await record(id)).wait_version,approve:true});
+    responses.push(modelText("等待结果"));await executeAgentRun(id);
+    const tasks=(await db.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND creation_session_id=$2",[ctx.user,session])).rows;
+    assert.equal(tasks.length,1);
+    assert.equal(tasks[0].request.audio_input.mode,"duo");
+    assert.equal(tasks[0].request.messages[0].content,"修改稿");
+    assert.equal(tasks[0].request.user_prompt,"修改稿");
+    assert.equal((await record(id)).status,"waiting_tasks");
+    assert.ok((await record(id)).pi_context_usage?.window);
+});
+
+test("canvas handoff reuses one independent Pi thread, forwards only new creative content and imports numbered references",async()=>{
+    const {openCreationCanvas}=await import("./task-history.js"),{saveFile}=await import("./storage.js");
+    const ctx=await setup(),session=randomUUID();
+    await db.query("INSERT INTO creation_sessions(user_id,id,thread_id) VALUES($1,$2,$3)",[ctx.user,session,ctx.thread]);
+    await assert.rejects(openCreationCanvas(ctx.user,session),{code:"AGENT_THREAD_BUSY"});
+    await cancelRun(ctx.user,ctx.id);
+    const png=await (await import("sharp")).default({create:{width:2,height:1,channels:3,background:"white"}}).png().toBuffer();
+    const url=await saveFile(ctx.user,"image_files",`image:${randomUUID()}`,png,"image/png");
+    const submit=(thread:string,goal:string,attachments:any[]=[])=>acceptRun(ctx.user,thread,{...ctx.input,submissionId:randomUUID(),goal,selectedNodeIds:[],attachments});
+    const source=await submit(ctx.thread,"为短片设计主角",[{kind:"image",title:"角色侧面",url}]);
+    const steps=[{title:"画分镜",status:"pending"}];
+    responses.push(modelTool("update_plan",{steps}),modelTool("set_agent_state",{phase:"concept",brief:"短片设定",approvedPlan:"雨夜追踪"}),
+        modelTool("request_user_input",{questions:[{id:"coat",question:"外套颜色"}]}));
+    await executeAgentRun(source.id);
+    await inputRun(ctx.user,source.id,{action:"reply",answers:{coat:"藏青色"},waitVersion:(await record(source.id)).wait_version});
+    responses.push(modelText("主角戴圆框眼镜"));await executeAgentRun(source.id);
+    const before=fixture.requests.length;
+    const binding=await openCreationCanvas(ctx.user,session);
+    assert.deepEqual(await openCreationCanvas(ctx.user,session),binding);
+    const dest=binding.threadId;
+    assert.notEqual(dest,ctx.thread);
+    const info=await readThread(ctx.user,dest);
+    assert.deepEqual(info.handoff.plan,steps);
+    assert.equal(info.handoff.references,1);
+    assert.equal(info.runs.length,0);
+    assert.equal(fixture.requests.length,before);
+    const first=await submit(dest,"把原来的参考图放上画布",[{kind:"text",title:"补充",text:"附件一"}]);
+    responses.push(modelTool("create_attachment_nodes",{attachmentNumbers:[2]}),modelText("已放置"));
+    await executeAgentRun(first.id);
+    assert.equal((await record(first.id)).status,"completed");
+    const request=fixture.requests[before];
+    assert.ok(request.tools.some((tool:any)=>tool.name==="prepare_media_nodes"));
+    const prompt=JSON.stringify(request);
+    for(const phrase of ["为短片设计主角","圆框眼镜","藏青色","雨夜追踪","画分镜","角色侧面"])assert.ok(prompt.includes(phrase),phrase);
+    assert.equal((await findCanvasProject(ctx.user,ctx.project)).nodes.filter((n:any)=>n.type==="image").length,1);
+    const project=await findCanvasProject(ctx.user,ctx.project);
+    const edit=await acceptRun(ctx.user,ctx.thread,{...ctx.input,baseRevision:Number(project.content_revision),baseGenerationRevision:Number(project.generation_revision),selectedNodeIds:[],submissionId:randomUUID(),goal:"改成银框"});
+    responses.push(modelText("银色镜框"));await executeAgentRun(edit.id);
+    assert.deepEqual(await openCreationCanvas(ctx.user,session),binding);
+    const next=async()=>{
+        const input={...ctx.input,baseRevision:Number(project.content_revision),baseGenerationRevision:Number(project.generation_revision),selectedNodeIds:[],submissionId:randomUUID(),goal:"复述设定"};
+        const run=await acceptRun(ctx.user,dest,input);
+        assert.equal((await acceptRun(ctx.user,dest,input)).id,run.id);
+        const messages=(await db.query("SELECT content FROM agent_pi_inputs WHERE turn_id=$1",[run.id])).rows;
+        assert.equal(messages.length,1);
+        responses.push(modelText("收到"));await executeAgentRun(run.id);
+        return JSON.parse(messages[0].content).detail.creation;
+    };
+    const update=await next();
+    assert.deepEqual(update.source.notes.map((n:any)=>n.text),["改成银框","银色镜框"]);
+    assert.equal(update.materials[0].attachmentNumber,1);
+    await openCreationCanvas(ctx.user,session);
+    assert.equal((await next()).source,undefined);
+    assert.equal((await db.query("SELECT id FROM generation_tasks WHERE user_id=$1",[ctx.user])).rowCount,0);
+});
+
+test("model context preferences use the configured range and remain scoped to one submission",async()=>{
+    const ctx=await setup();
+    await cancelRun(ctx.user,ctx.id);
+    const limits=await readAgentConfig();
+    const range={minimum:limits.recentContextTokens+2*limits.summaryTokens+1,maximum:limits.contextTokens+limits.summaryTokens};
+    const input={...ctx.input,submissionId:randomUUID(),contextWindow:range.minimum,confirmCompression:true,effort:"low"};
+    for(const contextWindow of [range.minimum-1,range.maximum+1]){
+        await assert.rejects(acceptRun(ctx.user,ctx.thread,{...input,contextWindow}),{code:"AGENT_CONTEXT_WINDOW_INVALID"});
+    }
+    const run=await acceptRun(ctx.user,ctx.thread,input);
+    const saved=await record(run.id);
+    assert.equal(saved.model_config.limits.contextTokens,range.minimum-limits.summaryTokens);
+    assert.equal(saved.input.effort,"low");
+    assert.equal(saved.input.confirmCompression,true);
+    assert.equal((await readAgentConfig()).contextTokens,limits.contextTokens);
+    responses.push(modelText("已收到本轮目标"));await executeAgentRun(run.id);
+    assert.equal((await record(run.id)).status,"completed");
+    const next=await acceptRun(ctx.user,ctx.thread,{...ctx.input,submissionId:randomUUID()});
+    assert.equal((await record(next.id)).model_config.limits.contextTokens,limits.contextTokens);
 });

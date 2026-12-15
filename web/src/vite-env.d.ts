@@ -12,3 +12,8 @@ interface ImportMetaEnv {
     // Baidu Analytics site ID
     readonly VITE_ANALYTICS_BAIDU_ID?: string;
 }
+
+declare module "virtual:director-studio" {
+    const html: string;
+    export default html;
+}

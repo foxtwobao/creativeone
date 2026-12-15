@@ -1,3 +1,6 @@
+import { CreationResults } from "@/components/creation-results";
+import type { HomeEntry } from "@/pages/home/creation-fields";
+import { resolveImageEdit } from "@/pages/home/creation-turns";
 import { GenerationHistoryPreview } from "@/components/generation-history-preview";
 import { StudioInspiration } from "./studio-inspiration";
 import styles from "@/layouts/creation-workbench.module.css";
@@ -32,7 +35,7 @@ import { nanoid } from "nanoid";
 import { formatBytes, formatDuration, imageExtension } from "@/lib/image-utils";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { archiveMedia, useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
@@ -88,9 +91,9 @@ const LOG_STORE_KEY = "infinite-canvas:image_generation_logs";
 const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
 
 
-export default function ImagePage() {
+export default function ImagePage({ home }: { home?: HomeEntry }) {
     const { pathname } = useLocation();
-    const studio = useInterfaceStore((state) => state.studio) || !features.originalUi || pathname === "/studio";
+    const studio = useInterfaceStore((state) => state.studio) || !features.originalUi || pathname === "/studio" || Boolean(home);
     const toggleAgent = useAgentStore((state) => state.togglePanel);
     const [logSearch, setLogSearch] = useState("");
     const { message } = App.useApp();
@@ -104,8 +107,13 @@ export default function ImagePage() {
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const localPrompt = useState("");
+    const [prompt, setPrompt] = home?.prompt ?? localPrompt;
+    const localReferences = useState<ReferenceImage[]>([]);
+    const [manualReferences, setReferences] = home?.images ?? localReferences;
+    const imageEdit = home?.followImage[0] && !manualReferences.length
+        ? resolveImageEdit(home.imageHistory, prompt) : undefined;
+    const references = imageEdit?.reference ? [imageEdit.reference] : manualReferences;
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [running, setRunning] = useState(false);
     const agentTaskIds=useServerAgentStore(state=>state.workbenchTasks?.image);
@@ -129,7 +137,7 @@ export default function ImagePage() {
     });
     const logs = history?.logs || [];
     const logTotal = history?.total || 0;
-    useAuthorizationDraft({ prompt, references, results }, (draft) => {
+    useAuthorizationDraft({ ...(home ? { creationMode: "image" } : {}), prompt, references, results }, (draft) => {
         setPrompt(draft.prompt);
         setReferences(draft.references);
         setResults(draft.results);
@@ -159,7 +167,7 @@ export default function ImagePage() {
         const imageFiles = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
         const nextReferences = await Promise.all(
             imageFiles.map(async (file) => {
-                const image = await uploadImage(file);
+                const image = await archiveMedia(file);
                 return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
             }),
         );
@@ -176,7 +184,7 @@ export default function ImagePage() {
             }
             const nextReferences = await Promise.all(
                 blobs.map(async (blob, index) => {
-                    const image = await uploadImage(blob);
+                    const image = await archiveMedia(blob);
                     return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
                 }),
             );
@@ -239,7 +247,7 @@ export default function ImagePage() {
 
     // Handle image-generation commands from the Agent panel by setting the prompt and optionally starting generation.
     useEffect(() => {
-        if (!imageCommand || imageCommand.nonce === processedCommandRef.current) return;
+        if (home || !imageCommand || imageCommand.nonce === processedCommandRef.current) return;
         processedCommandRef.current = imageCommand.nonce;
         clearImageCommand();
         if (typeof imageCommand.prompt === "string") setPrompt(imageCommand.prompt);
@@ -380,6 +388,21 @@ export default function ImagePage() {
         }
     };
 
+    if (home) return home.render({
+        lockedTasks: agentTaskIds?.length ? <div className="mb-3"><WorkbenchAgentNotice kind="image"/><Button onClick={createSession}>新建创作</Button></div> : null,
+        kind: "image", model, count: generationCount, disabled: !canGenerate || !!imageEdit?.error, busy: running, imageEdit,
+        generate: async creation => {
+            const snapshot = buildRequestSnapshot();
+            if (!snapshot) throw new Error(t("imageWorkbench.invalidParams"));
+            if (snapshot.references.length) await requestEdit(snapshot.config, snapshot.text, snapshot.references, { creation, editPrompt: imageEdit?.prompt });
+            else await requestGeneration(snapshot.config, snapshot.text, { creation });
+        },
+        summary: [imageSettings.size, imageSettings.quality, imageSettings.profile?.transparent && config.background === "transparent" && "透明背景", generationCount + " 张"].filter(Boolean).join(" · "),
+        settings: <StudioSettings compact referenceImageCount={references.length}/>,
+        notice: imageEdit?.error || imageSettings.error || (imageSettings.profile?.maxReferences != null ? "最多可用 " + imageSettings.profile.maxReferences + " 张参考图" : null),
+        canUpload: { image: imageSettings.profile?.maxReferences !== 0, video: false, audio: false },
+    });
+
     return (
         <div className={studio ? "studio-workbench w-full min-w-0" : "flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100"}>
             <WorkbenchAgentNotice kind="image"/>
@@ -405,15 +428,13 @@ export default function ImagePage() {
                     <StudioSettings referenceImageCount={references.length} />
                     <div className={styles.submit}><Button type="primary" size="large" block icon={running ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />} disabled={!canGenerate || running || Boolean(agentTaskIds?.length)} onClick={() => void generate()}>{running ? `正在生成 · ${formatDuration(elapsedMs)}` : `生成图片 · ${generationCount} 张`}</Button></div>
                 </section>
-                <div className={styles.output}>
-                    {!results.length ? <h2 className="mb-4 text-sm font-medium">我的图片</h2> : null}
-                {results.length ? <section className="studio-results"><header><h2>{previewLog ? "历史作品" : "生成结果"}</h2>{running ? <span>正在生成 · {formatDuration(elapsedMs)}</span> : <span>灵感，已成形</span>}</header><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{results.map((result, index) => result.status === "success" && result.image ? <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} /> : <PendingImageCard key={result.id} />)}</div></section> : <section className={styles.empty}><div className="studio-inspiration-empty"><ImagePlus size={28} strokeWidth={1.25} /><p>在左侧填写创作内容，生成的图片会显示在这里。</p></div></section>}
-                    <section className={styles.history} aria-label="最近创作">
-                        <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-medium">最近创作</h2><button className="studio-chip" onClick={() => setLogsOpen(true)}>全部记录</button></div>
-                        <div className="grid gap-2 sm:grid-cols-2">{logs.slice(0, 6).map((log) => <button key={log.id} type="button" className="min-w-0 rounded-xl border border-border p-3 text-left hover:bg-accent" onClick={() => { setHistoryPreview(log); setLogsOpen(true); }}><span className="block truncate text-sm">{log.title}</span><span className="mt-1 block truncate text-xs text-muted-foreground">{log.config.size} · {log.status === "success" ? "已完成" : log.status === "pending" ? "待完成" : "失败"}</span></button>)}</div>
-                        {!logs.length ? <p className="py-5 text-xs text-muted-foreground">暂无创作记录，完成的任务会显示在这里。</p> : null}
-                    </section>
-                </div>
+                <CreationResults kind="image" results={results} history={Boolean(previewLog)} elapsed={running ? formatDuration(elapsedMs) : undefined}
+                    media={results.flatMap(({ image, status }) => status === "success" && image ? [{ ...image, url: image.dataUrl }] : [])}
+                    onHistory={() => setLogsOpen(true)}
+                    recent={logs.slice(0, 6).map(log => ({ id: log.id, title: log.title, status: log.status, detail: log.config.size,
+                        open: () => { setHistoryPreview(log); setLogsOpen(true); } }))}>
+                    {results.map((result, index) => result.status === "success" && result.image ? <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} /> : <PendingImageCard key={result.id} />)}
+                </CreationResults>
                 <p className="studio-local-note">画布ONE · 创作数据按账号保存到云端</p>
             </main> : <main className="studio-stage">
                 <div className="studio-page-tools"><span>图片创作工作台</span><button className="studio-chip" disabled={running} onClick={createSession}><PenLine size={14} />新建创作</button></div>
@@ -675,29 +696,29 @@ function ResultImageCard({
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     return (
-        <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-            <Image src={previewUrlFor(image.storageKey) || image.dataUrl} preview={{ src: image.dataUrl }} alt={t("imageWorkbench.resultAlt", { count: index + 1 })} className="aspect-square object-cover" />
-            <div className="space-y-2 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800">
-                <div className="flex min-w-0 gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+        <div className={`${styles.imageResult} overflow-hidden rounded-xl border border-border bg-background`}>
+            <Image width="100%" src={previewUrlFor(image.storageKey) || image.dataUrl} preview={{ src: image.dataUrl }} alt={t("imageWorkbench.resultAlt", { count: index + 1 })} className="max-h-[65vh] w-full object-contain" />
+            <div className="space-y-2 border-t border-border px-3 py-2.5">
+                <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-xs text-muted-foreground">
                     <span>
                         {image.width}x{image.height}
                     </span>
                     <span>{formatBytes(image.bytes)}</span>
                     <span>{formatDuration(image.durationMs)}</span>
                 </div>
-                <div className="grid min-w-0 grid-cols-3 gap-2">
+                <div className={`${styles.imageActions} grid min-w-0 grid-cols-3 gap-2`}>
                     <Tooltip title={t("common.addToAssets")}>
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)}>
+                        <Button aria-label={t("common.addToAssets")} className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)}>
                             {t("common.addToAssets")}
                         </Button>
                     </Tooltip>
                     <Tooltip title={t("imageWorkbench.addReference")}>
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)}>
+                        <Button aria-label={t("imageWorkbench.addReference")} className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)}>
                             {t("imageWorkbench.addReference")}
                         </Button>
                     </Tooltip>
                     <Tooltip title={t("common.download")}>
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)}>
+                        <Button aria-label={t("common.download")} className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)}>
                             {t("common.download")}
                         </Button>
                     </Tooltip>

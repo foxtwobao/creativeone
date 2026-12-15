@@ -453,6 +453,31 @@ test("Seedance uses the stored public ID even with provider URLs, signed CDN URL
     } finally { env.TOKENONE_BASE_URL = previousBase; }
 });
 
+test("video regeneration preserves the WAN protocol, parameters and originals",async()=>{
+    const sessionId=randomUUID(),turnId=randomUUID();
+    const endpoint="/ai/"+videoChannel+"/v1/videos";
+    videoCreateResponse={id:"task-repeat-first",status:"queued"};
+    videoQueryResponse={status:"completed"};
+    const first=await call(endpoint,alice,"POST",{model:"wan3.0-video",prompt:"猫",duration:5,resolution:"720P",ratio:"16:9",creation_context:{sessionId,turnId,slot:0}});
+    assert.equal(first.status,200);
+    const regenerate_from=first.headers.get("x-generation-task-id")!;
+    const body={regenerate_from,creation_context:{sessionId,turnId:randomUUID(),slot:0}};
+    assert.equal((await call(endpoint,alice,"POST",body)).status,409);
+    await processVideoTask(regenerate_from);
+    videoCreateResponse={id:"task-repeat-second",status:"queued"};
+    const next=await call(endpoint,alice,"POST",body);
+    assert.equal(next.status,200);
+    await processVideoTask(next.headers.get("x-generation-task-id")!);
+    const entries=(await (await call("/creation-sessions/"+sessionId)).json()).entries;
+    assert.equal(entries.length,2);
+    assert.deepEqual(entries.map((e:any)=>e.status),["succeeded","succeeded"]);
+    assert.deepEqual(entries[0].request,entries[1].request);
+    assert.notEqual(entries[0].upstream_id,entries[1].upstream_id);
+    const zip=await call("/works/export",alice,"POST",{works:["task:"+regenerate_from]});
+    assert.equal(zip.status,200);
+    const files=unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    assert.deepEqual(Object.values(files)[0],videoBytes);
+});
 test("instant completion and temporary query/download failures retain the same WAN task without resubmission", async () => {
     videoCreateResponse = { id: "task-instant", status: "completed", metadata: { url: "https://tokenone.test/video-result.mp4" } };
     videoQueryResponse = { status: "completed" };
@@ -887,6 +912,118 @@ async function canvasOutput(node: any, channel: string, model: string, prompt: s
     assert.equal(response.status, 200);
     return (await response.json()).project;
 }
+test("creative sessions group slots by turn, isolate owners and never forward session identifiers", async () => {
+    const sessionId = randomUUID(), turnId = randomUUID();
+    const submit = (slot: number, prompt = "日出", turn = turnId) => call(`/ai/${imageChannel}/v1/images/generations`, alice, "POST", {
+        model: "gpt-image-2", prompt, user_prompt: prompt, creation_context: { sessionId, turnId: turn, slot },
+    });
+    const feed = async (user: typeof alice) => (await (await call("/creation-sessions/" + sessionId, user)).json()).entries;
+    assert.equal((await submit(1)).status, 200);
+    assert.equal(forwardedRequests.at(-1)?.body?.creation_context, undefined);
+    const before = forwardedRequests.length;
+    assert.equal((await submit(1)).status, 200);
+    assert.equal((await submit(1,"更改")).status, 409);
+    assert.equal(forwardedRequests.length, before);
+    assert.equal((await submit(0)).status, 200);
+    assert.equal((await submit(0, "日落", randomUUID())).status, 200);
+    const entries = await feed(alice);
+    assert.deepEqual(entries.map((entry: any) => entry.prompt), ["日出", "日出", "日落"]);
+    assert.equal(entries[0].turnId, turnId);
+    assert.ok(entries[0].result.data[0].url);
+    assert.deepEqual(await feed(bob), []);
+    const sessions = (await (await call("/creation-sessions", alice)).json()).sessions;
+    assert.equal(sessions.find((item: any) => item.id === sessionId).turns, 2);
+    const details=async(user:typeof alice)=>(await (await call("/usage-summary?kind=image&model=gpt-image-2",user)).json()).rows;
+    const usage=(await details(alice)).find((row:any)=>row.id===entries[0].id);
+    assert.equal(usage.prompt,"日出");
+    assert.ok(typeof usage.seconds==="number" && usage.seconds>=0);
+    assert.deepEqual(Object.keys(usage).sort(),["createdAt","id","prompt","response","seconds","status","tokens"]);
+    assert.ok(!(await details(bob)).some((row:any)=>row.id===entries[0].id));
+    const folderAction=(user:typeof alice,body:unknown)=>call("/work-folders",user,"POST",body);
+    assert.equal((await folderAction(alice,{action:"create",title:"测试作品",parentId:null})).status,200);
+    const folder=(await (await call("/work-folders",alice)).json()).folders[0];
+    assert.equal((await folderAction(alice,{action:"create",title:"子目录",parentId:folder.id})).status,200);
+    const child=(await (await call("/work-folders",alice)).json()).folders.find((f:any)=>f.parentId===folder.id);
+    const reparent={action:"reparent",id:folder.id,parentId:child.id};
+    assert.equal((await folderAction(alice,reparent)).status,400);
+    assert.equal((await folderAction(bob,reparent)).status,404);
+    assert.equal((await folderAction(alice,{...reparent,id:child.id,parentId:null})).status,200);
+    assert.equal((await folderAction(alice,reparent)).status,200);
+    assert.equal((await folderAction(alice,{action:"delete",id:child.id})).status,200);
+    const newest=await (await call("/works?sort=newest",alice)).json();
+    const oldest=await (await call("/works?sort=oldest&pageSize=1&page="+newest.total,alice)).json();
+    assert.equal(oldest.works[0].id,newest.works[0].id);
+    const move={action:"move",works:["task:"+entries[0].id],folderId:folder.id};
+    assert.equal((await folderAction(bob,move)).status,404);
+    assert.equal((await folderAction(alice,move)).status,200);
+    assert.deepEqual((await (await call("/works?folder="+folder.id,alice)).json()).works.map((w:any)=>w.id),move.works);
+    assert.equal((await folderAction(alice,{action:"delete",id:folder.id})).status,200);
+    assert.equal((await feed(alice)).length,3);
+    assert.equal((await call("/history/" + entries[0].id, alice, "DELETE")).status, 204);
+    assert.equal((await feed(alice)).length, 2);
+    const enter=(user:typeof alice)=>call("/creation-sessions/"+sessionId+"/canvas",user,"POST",{});
+    assert.equal((await enter(bob)).status,404);
+    const [canvas,repeat]=await Promise.all([enter(alice).then(r=>r.json()),enter(alice).then(r=>r.json())]);
+    assert.ok(canvas.threadId);
+    assert.deepEqual(canvas,repeat);
+    const materials=(await db.query("SELECT snapshot FROM creation_handoffs WHERE thread_id=$1",[canvas.threadId])).rows[0].snapshot;
+    assert.deepEqual(materials.files.map((file:any)=>file.prompt),["日出","日落"]);
+    const usageFiles=async(user:typeof alice)=>(await (await call("/storage-usage",user)).json()).files;
+    const key=decodeURIComponent(materials.files[0].url.split("/").at(-1));
+    const owned=(await usageFiles(alice)).filter((file:any)=>file.key===key);
+    assert.equal(owned.length,1);
+    assert.equal(owned[0].locations.filter((loc:any)=>loc.to.startsWith("/create?session="+sessionId)).length,1);
+    assert.ok(owned[0].locations.some((loc:any)=>loc.to==="/canvas/"+canvas.projectId+"?thread="+canvas.threadId));
+    assert.ok(!(await usageFiles(bob)).some((file:any)=>file.key===key));
+    assert.ok(!JSON.stringify(owned).includes("disk_id"));
+    const attach=async()=> (await call("/creation-sessions/"+sessionId+"/assistant",alice,"POST",{title:"试试"})).json();
+    const binding=await attach();
+    assert.ok(binding.threadId);
+    assert.deepEqual(await attach(),binding);
+    assert.equal(binding.projectId,canvas.projectId);
+    assert.notEqual(binding.threadId,canvas.threadId);
+    assert.deepEqual(await (await enter(alice)).json(),canvas);
+    const path="/projects/"+canvas.projectId+"/agent/threads";
+    assert.deepEqual((await (await call(path,alice)).json()).threads.map((t:any)=>t.id),[canvas.threadId]);
+    assert.equal((await call(path,alice,"DELETE",{ids:[binding.threadId]})).status,404);
+    assert.equal((await call("/agent/threads/"+canvas.threadId,bob)).status,404);
+    const change=(user:typeof alice,data:unknown)=>call("/creation-sessions",user,"PATCH",data);
+    assert.equal((await change(bob,{action:"archive",ids:[sessionId]})).status,404);
+    assert.equal((await change(alice,{action:"rename",id:sessionId,title:"作品"})).status,200);
+    const saved=await (await call("/creation-sessions/"+sessionId,alice)).json();
+    assert.equal(saved.title,"作品");
+    assert.equal(saved.thread.id,binding.threadId);
+    assert.equal((await change(alice,{action:"archive",ids:[sessionId]})).status,200);
+    assert.deepEqual(await feed(alice),[]);
+    assert.equal((await enter(alice)).status,404);
+    assert.ok(!(await (await call("/agent/threads/"+canvas.threadId,alice)).json()).handoff.sessionId);
+    assert.equal((await submit(0,"不应扣费",randomUUID())).status,409);
+    assert.ok((await db.query("SELECT id FROM generation_tasks WHERE id=$1",[entries[1].id])).rowCount);
+});
+test("panorama generation requires an owned image slot and persists its result and user statistics", async () => {
+    const { executeMediaTask } = await import("./generation-executor.js");
+    const slot = { id: "scene-output", generationId: randomUUID(), status: "loading" };
+    const node = { id: "scene", type: "panorama:viewer", title: "全景", position: { x: 0, y: 0 }, width: 480, height: 240, metadata: { images: [slot], status: "loading" } };
+    const project = await canvasOutput(node, imageChannel, "gpt-image-2", "360° 全景");
+    const canvas_context = { projectId: project.id, nodeId: node.id, outputId: slot.id, generationId: slot.generationId, outputIndex: 0 };
+    const body = { model: "gpt-image-2", user_prompt: "360° 全景", prompt: "360° 全景", n: 1, size: "1024x1024", canvas_context };
+    const path = `/ai/${imageChannel}/v1/images/generations`;
+    const counts = async (user: typeof alice) => (await (await call("/usage-summary", user)).json()).rows;
+    const prior = await counts(bob);
+    assert.equal((await call(path, bob, "POST", body)).status, 404);
+    const response = await call(path, alice, "POST", body);
+    assert.equal(response.status, 202);
+    await executeMediaTask((await response.json()).canvasTaskId);
+    const saved = (await (await call(`/projects/${project.id}`)).json()).project.nodes[0];
+    assert.equal(saved.type, "panorama:viewer");
+    assert.equal(saved.metadata.status, "success");
+    assert.ok(saved.metadata.images[0].storageKey);
+    assert.deepEqual(await counts(bob), prior);
+    const stats = (await counts(alice)).find((entry:any) => entry.model === "gpt-image-2");
+    assert.ok(stats.succeeded > 0);
+    assert.deepEqual(Object.keys(stats).sort(), ["active","averageSeconds","failed","kind","latest","model","succeeded","tokens","total"]);
+    assert.deepEqual((await (await call("/usage-summary?until=2000-01-01T00:00:00.000Z",alice)).json()).rows, []);
+});
 test("canvas acceptance is durable, owner scoped and idempotent; the worker uses saved input", async () => {
     const { executeMediaTask } = await import("./generation-executor.js");
     const node = { id: "output-node", type: "image", title: "output", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { generationId: randomUUID(), status: "loading" } };
@@ -1068,6 +1205,31 @@ test("recovering a saved upstream image response does not call the model again",
     assert.equal(saved.nodes[0].metadata.status, "success");
     assert.equal((await db.query("SELECT upstream_result FROM generation_tasks WHERE id=$1", [taskId])).rows[0].upstream_result, null);
 });
+test("workbench conversations and director scenes survive reload and stay scoped to the project owner", async () => {
+    const key = `file:${randomUUID()}`;
+    const path = `/files/media_files/${encodeURIComponent(key)}`;
+    const uploaded = await realFetch(`${base}/api${path}`, { method: "PUT", headers: { ...headers(alice), "Content-Type": "application/octet-stream" }, body: "model" });
+    assert.equal(uploaded.status, 200);
+    const directorScene = { project: { assets: [{ url: "model" }], cameras: [], objects: [] }, keys: ["model"], files: [{ key: "model", storageKey: key }] };
+    const node = { id: "stage", type: "director-desk:studio", title: "导演台", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { directorScene } };
+    const graph = { title: "创作", nodes: [node], connections: [], backgroundMode: "lines", showImageInfo: false, viewport: { x: 0, y: 0, k: 1 } };
+    const archive = { app: "infinite-canvas", version: 4, exportedAt: new Date().toISOString(), projects: [{ project: graph, files: [{ storageKey: key, path: "model.bin", mimeType: "application/octet-stream", bytes: 5 }] }] };
+    assert.equal((await call("/projects/archive/validate", alice, "POST", archive)).status, 200);
+    assert.equal((await call("/projects", bob, "POST", graph)).status, 409);
+    const { project } = await (await call("/projects", alice, "POST", { title: "新对话" })).json();
+    const edit = { operationId: randomUUID(), baseRevision: project.contentRevision, command: { type: "edit_project", graphEdits: [{ type: "put_node", node }] } };
+    assert.equal((await call(`/projects/${project.id}/commands`, alice, "POST", edit)).status, 200);
+    const reopened = await (await call(`/projects/${project.id}`)).json();
+    assert.deepEqual(reopened.project.nodes[0].metadata.directorScene, directorScene);
+    const threadId = randomUUID();
+    await db.query("INSERT INTO agent_threads(id,user_id,project_id,title) VALUES($1,$2,$3,'创作对话')", [threadId, alice, project.id]);
+    const history = async (user: string) => (await (await call("/agent/threads", user)).json()).threads.find((thread: { id: string }) => thread.id === threadId);
+    assert.deepEqual(await history(alice), { id: threadId, projectId: project.id, title: "创作对话", activeRunId: null });
+    assert.equal(await history(bob), undefined);
+    assert.equal((await call(`/projects/${project.id}`, alice, "DELETE")).status, 204);
+    assert.equal(await history(alice), undefined);
+});
+
 test("archive validation rejects missing media, temporary URLs and dangling graph references", async () => {
     const project = { title: "import", nodes: [] as any[], connections: [] as any[], viewport: { x: 0, y: 0, k: 1 }, backgroundMode: "lines", showImageInfo: false };
     const archive = { app: "infinite-canvas", version: 4, exportedAt: "test", projects: [{ project, files: [] }] };
@@ -1513,6 +1675,73 @@ test("Veo canvas dispatches authoritative image references and parameters, then 
         assert.equal(saved.metadata.videoTaskId, "task-veo-canvas");
         assert.ok(saved.metadata.storageKey);
     } finally { env.APP_ORIGIN = previousOrigin; }
+});
+
+test("archived uploads deduplicate per owner and selected exports keep folders, text and original files",async()=>{
+    const bytes=await sharp({create:{width:9,height:7,channels:3,background:"red"}}).png().toBuffer();
+    const folder=async(title:string,parentId:string|null)=>{
+        assert.equal((await call("/work-folders",alice,"POST",{action:"create",title,parentId})).status,200);
+        return (await (await call("/work-folders")).json()).folders.find((f:any)=>f.title===title).id;
+    };
+    const parent=await folder("分镜",null),child=await folder("镜头",parent);
+    const upload=(user:string,destination?:string)=>{
+        const form=new FormData();
+        form.append("file",new Blob([new Uint8Array(bytes)],{type:"image/png"}),"shot.png");
+        form.append("source","视频截帧");form.append("title","原片.png");
+        if(destination)form.append("folder",destination);
+        const {"Content-Type":_,...auth}=headers(user);
+        return realFetch(base+"/api/files/archive",{method:"POST",headers:auth,body:form});
+    };
+    assert.equal((await upload(bob,child)).status,404);
+    const [a,b]=await Promise.all([upload(alice,child),upload(alice,child)]);
+    assert.deepEqual([a.status,b.status].sort(),[200,201]);
+    const one=await a.json(),two=await b.json();
+    assert.equal(one.asset.id,two.asset.id);
+    assert.equal(one.asset.data.width,9);
+    assert.notEqual(one.reused,two.reused);
+    const other=await (await upload(bob)).json();
+    assert.notEqual(other.asset.id,one.asset.id);
+    const text=(await (await call("/assets",alice,"POST",{title:"../剧本",kind:"text",data:{content:"清晨"},tags:[],coverUrl:""})).json()).asset;
+    const works=["asset:"+one.asset.id,"asset:"+text.id];
+    assert.equal((await call("/works/export",bob,"POST",{works})).status,404);
+    const response=await call("/works/export",alice,"POST",{works:[...works,works[0]]});
+    assert.equal(response.status,200);
+    const files=unzipSync(new Uint8Array(await response.arrayBuffer()));
+    assert.equal(Object.keys(files).length,2);
+    assert.deepEqual(Buffer.from(files["分镜/镜头/原片.png"]),bytes);
+    assert.equal(new TextDecoder().decode(files[".._剧本.txt"]),"清晨");
+    for(const [user,id] of [[alice,one.asset.id],[bob,other.asset.id],[alice,text.id]])await call("/assets/"+id,user,"DELETE");
+    for(const id of [child,parent])await call("/work-folders",alice,"POST",{action:"delete",id});
+});
+
+test("regeneration takes original cloud parameters, isolates sessions and deduplicates a repeated confirmation",async()=>{
+    const sessionId=randomUUID(),turnId=randomUUID();
+    const endpoint="/ai/"+imageChannel+"/v1/images/generations";
+    const original={model:"gpt-image-2",prompt:"日落",size:"1024x1024",quality:"high",user_prompt:"再亮点"};
+    const first=await call(endpoint,alice,"POST",{...original,creation_context:{sessionId,turnId,slot:0}});
+    assert.equal(first.status,200);
+    const regenerate_from=first.headers.get("x-generation-task-id");
+    const creation_context={sessionId,turnId:randomUUID(),slot:0};
+    const body={regenerate_from,creation_context};
+    const prior=forwardedRequests.length;
+    assert.equal((await call(endpoint,bob,"POST",body)).status,409);
+    assert.equal((await call(endpoint,alice,"POST",{...body,creation_context:{...creation_context,sessionId:randomUUID()}})).status,409);
+    assert.equal((await call(endpoint,alice,"POST",{...body,prompt:"别的"})).status,400);
+    assert.equal((await call(endpoint,alice,"POST",body)).status,200);
+    assert.equal((await call(endpoint,alice,"POST",body)).status,200);
+    assert.equal(forwardedRequests.length,prior+1);
+    assert.equal(forwardedRequests.at(-1)?.body?.regenerate_from,undefined);
+    const entries=(await (await call("/creation-sessions/"+sessionId)).json()).entries;
+    assert.equal(entries.length,2);
+    assert.deepEqual(entries[1].request,entries[0].request);
+    assert.notEqual(entries[1].id,regenerate_from);
+    const works=entries.map((e:any)=>"task:"+e.id);
+    const zip=await call("/works/export",alice,"POST",{works});
+    assert.equal(zip.status,200);
+    assert.equal(Object.keys(unzipSync(new Uint8Array(await zip.arrayBuffer()))).length,2);
+    await db.query("UPDATE generation_tasks SET status='unknown' WHERE id=$1",[regenerate_from]);
+    assert.equal((await call(endpoint,alice,"POST",body)).status,409);
+    await db.query("UPDATE generation_tasks SET status='succeeded' WHERE id=$1",[regenerate_from]);
 });
 
 test("account switching and logout invalidate stale clients", async () => {
