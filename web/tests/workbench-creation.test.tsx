@@ -66,7 +66,7 @@ function render(model:ModelPrice, count=3, compact=false) {
         pricing:{models:[model],currency:"USD",queriedAt:""}}));
 }
 test("only simple per-request or per-image prices yield estimates", () => {
-    expect(render(price)).toContain("预计费用 USD 0.3–0.6");
+    expect(render(price)).toContain("预计费用 CNY 0.3–0.6");
     expect(render(price,0)).toContain("复用已有任务");
     expect(render({...price,status:"partial"})).not.toContain("预计费用");
     expect(render({...price,tiers:[{...price.tiers[0],condition:"高清"}]})).not.toContain("预计费用");
@@ -79,7 +79,7 @@ test("home folds detailed prices and only combines equivalent units", () => {
     const model = { ...price, tiers:[tier, high] };
     const html = render(model, 1, true);
     expect(html).not.toContain("<details open");
-    expect(html.split("</summary>")[0]).toContain("单价 USD 0.1–0.8 / 次");
+    expect(html.split("</summary>")[0]).toContain("单价 CNY 0.1–0.8 / 次");
     expect(html.split("</summary>")[1]).toContain("高清");
     expect(render(model)).not.toContain("<details");
     expect(render({...model,status:"partial"},1,true)).toContain("报价不完整");
