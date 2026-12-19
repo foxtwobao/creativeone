@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { actions } from "@/components/canvas/canvas-server-agent-format";
+import { modelPriceCurrency } from "@/lib/model-pricing";
 import { modelPricingQuery } from "@/services/api/account-pricing";
 import { cloudSession } from "@/services/api/cloud";
 import { fetchAgentTrace } from "@/services/api/usage-summary";
@@ -34,7 +35,7 @@ export function AgentTrace({runId,selected}:{runId:string;selected:number}){
                 <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="mt-0.5 text-sm font-medium">{usage.reported?number(Number(value)):"—"}</dd></div>)}
         </dl>
         <p>缓存读取占输入 {input?(usage.cacheRead*100/input).toFixed(1)+"%":"—"}</p>
-        <p className="leading-5 text-muted-foreground">{cost?<>按当前报价估算 {money(cost.total)} {pricing.data?.currency}{cost.read&&<>，其中缓存读取 {money(cost.read)} {pricing.data?.currency}</>}。实际以账单为准。</>:"用量或计费条件不足，暂无费用估算。"}</p>
+        <p className="leading-5 text-muted-foreground">{cost?<>按当前报价估算 {money(cost.total)} {modelPriceCurrency}{cost.read&&<>，其中缓存读取 {money(cost.read)} {modelPriceCurrency}</>}。实际以账单为准。</>:"用量或计费条件不足，暂无费用估算。"}</p>
         <ol className="space-y-3 border-t border-border pt-3">
             {steps.map(step=><li key={step.step} className="space-y-1.5" aria-current={selected===step.step?"step":undefined}>
                 <div className="flex flex-wrap justify-between gap-1">

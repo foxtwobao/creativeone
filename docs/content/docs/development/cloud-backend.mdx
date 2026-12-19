@@ -40,7 +40,7 @@ AppONE 新协议已部署 lab 并通过双域名 HTTPS 协议检查，完整账�
 
 `GET /api/model-pricing` 由服务端使用应用凭证读取 Reseller `/api/apps/pricing`，需部署支持该接口的 Reseller，并给应用授予 `pricing:read`、配置默认 COMPOSITE 分组。接口不依赖用户模型授权，不需要额外读取 `/groups`；CreativeOne 不再直接读取 TokenONE 公开价格接口或解析计费表达式，只校验契约并筛选后台启用的功能模型，保留本地分类和描述。
 
-`/pricing` 页面按本地功能分类展示公开模型摘要，每个模型只保留一份条件价格表。`tiers[].prices` 的 min/max 是精确十进制字符串，端点相同显示单价，否则显示区间；按 metric、usage_key、unit 区分独立用量。partial 明确显示「价格信息不完整」，unavailable 不显示伪造零价。页面与浏览器 DTO 均无 group、paths、quotes、内部渠道、插件或倍率字段，不生成匿名报价编号。价格保留 USD，余额按接口返回的 USD/CNY/QUOTA 原样展示；不再将 USD 直接改标 CNY。金额不经 JS Number 舍入、不再次乘倍率，各计费项不相加为预估费用。服务错误只影响对应区域，应用凭证失效不清除用户登录。
+`/pricing` 页面按本地功能分类展示公开模型摘要，每个模型只保留一份条件价格表。`tiers[].prices` 的 min/max 是精确十进制字符串，端点相同显示单价，否则显示区间；按 metric、usage_key、unit 区分独立用量。partial 明确显示「价格信息不完整」，unavailable 不显示伪造零价。页面与浏览器 DTO 均无 group、paths、quotes、内部渠道、插件或倍率字段，不生成匿名报价编号。价格接口保留 USD。前端按 TokenONE 1:1 充值比例以 CNY 展示模型价格和费用估算，数值不变。余额按接口返回的 USD/CNY/QUOTA 原样展示。金额不经 JS Number 舍入、不再次乘倍率，各计费项不相加为预估费用。服务错误只影响对应区域，应用凭证失效不清除用户登录。
 
 价格读取保留调用方原有 10 分钟截止时间，关闭页面取消请求，不自动刷新或重试；Reseller 自行执行其契约规定的上游与操作截止时间。Reseller 的最终契约见其仓库 `docs/APP_PRICING_API.md`；部署、scope 配置及真实联调结果见[待测清单](/docs/progress/pending-test)。
 

@@ -137,7 +137,7 @@ ONE_NAVIGATION_CONFIG='{"moduleUrl":"https://homeone.lab.home.arpa/navigation.js
 
 余额响应为 `data.balance`，金额字符串及 `USD/CNY/QUOTA` 按返回值原样展示，不将 USD 直接改标 CNY。登录后读取一次并支持手动刷新，失败显示不可用；退出或账号变化清除旧结果，不影响保存或模型授权。
 
-价格以 Reseller `APP_PRICING_API.md`、`CREATIVEONE_PRICING_HANDOFF.md` 为准：每个模型只有一份 `tiers`，按条件展示 `prices` 的精确字符串 `min_amount/max_amount`；端点相同显示单价，否则显示区间。按 `metric + usage_key + unit` 保留独立用量，`partial` 明确显示「价格信息不完整」，`unavailable` 不显示伪造零价。金额已包含倍率，使用 USD，不再次计算倍率、执行条件文本或将各项相加预估费用。后端及浏览器响应不返回 group、paths、quotes、渠道、插件和倍率身份。仅与本地启用模型取交集，失败清除旧报价；不自动重试、缓存或轮询。
+价格以 Reseller `APP_PRICING_API.md`、`CREATIVEONE_PRICING_HANDOFF.md` 为准：每个模型只有一份 `tiers`，按条件展示 `prices` 的精确字符串 `min_amount/max_amount`；端点相同显示单价，否则显示区间。按 `metric + usage_key + unit` 保留独立用量，`partial` 明确显示「价格信息不完整」，`unavailable` 不显示伪造零价。接口金额已包含倍率，币种为 USD。页面按 TokenONE 1:1 充值比例以 CNY 展示相同数值，不再次计算倍率、执行条件文本或将各项相加预估费用。后端及浏览器响应不返回 group、paths、quotes、渠道、插件和倍率身份。仅与本地启用模型取交集，失败清除旧报价；不自动重试、缓存或轮询。
 
 公告列表及详情只读取本应用已发布内容；正文安全渲染 Markdown，禁用 HTML 和图片。CreativeONE 自行按账号与公告版本保存已读记录，只看列表或关闭提示不算已读。公告故障只影响公告区域，不伪装空列表或触发模型授权。
 
