@@ -1,6 +1,7 @@
+import { canvasNeighbors, canvasNodeIndex } from "./graph-index";
 import { PANORAMA_NODE } from "../../../../shared/director";
 import { imageSizeFor } from "../../../../shared/image-size";
-import { defaultConfig, modelImageProfileOf, imageModelSelectionPatch, resolveModelForCapability, modelVideoTypeOf, modelVideoProfileOf, videoModelSelectionPatch, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelImageProfileOf, imageModelSelectionPatch, resolveModelForCapability, videoModelSelectionPatch, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
@@ -11,8 +12,7 @@ import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-ang
 import type { ReferenceImage } from "@/types/image";
 import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
-import { defaultAudioInput } from "../../../../shared/audio";
-import { modelAudioTypeOf } from "@/stores/use-config-store";
+import { audioInputForConfig } from "@/lib/audio-generation";
 
 export function audioExtension(mimeType?: string) {
     if (mimeType?.includes("mp4")) return "m4a";
@@ -101,25 +101,25 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
 
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
     const model = mode === "audio" ? node?.metadata?.model || config.audioModel : resolveModelForCapability(config, node?.metadata?.model, mode);
+    config = { ...config, ...(mode === "image" ? imageModelSelectionPatch(config, model) : mode === "video" ? videoModelSelectionPatch(config, model) : {}) };
     const imageProfile = mode === "image" ? modelImageProfileOf(config, model) : undefined;
     const panoramaSize = node?.type === PANORAMA_NODE && imageProfile?.ratios.includes("2:1")
         ? imageSizeFor(imageProfile, imageProfile.resolutions[0], "2:1") : undefined;
-    const veo = mode === "video" && modelVideoTypeOf(config, model) === "veo" ? modelVideoProfileOf(config, model) : null;
     return {
         ...config,
         model,
-        audioInput: node?.metadata?.audioInput || defaultAudioInput(modelAudioTypeOf(config, node?.metadata?.model || config.audioModel)),
+        audioInput: node?.metadata?.audioInput || audioInputForConfig({ ...config, model, audioVoice: node?.metadata?.audioVoice || config.audioVoice, audioInput: undefined }),
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
-        quality: node?.metadata?.quality || imageProfile?.defaults.quality || config.quality || defaultConfig.quality,
-        size: mode === "image" ? node?.metadata?.size || panoramaSize || imageProfile?.defaults.size || config.size || defaultConfig.size : config.size,
-        videoSize: node?.metadata?.videoSize || (veo ? "16:9" : config.videoSize || defaultConfig.videoSize),
-        background: node?.metadata?.background ?? imageProfile?.defaults.background ?? config.background ?? defaultConfig.background,
+        quality: node?.metadata?.quality || config.quality || imageProfile?.defaults.quality || defaultConfig.quality,
+        size: mode === "image" ? node?.metadata?.size || panoramaSize || config.size || imageProfile?.defaults.size || defaultConfig.size : config.size,
+        videoSize: node?.metadata?.videoSize || config.videoSize || defaultConfig.videoSize,
+        background: node?.metadata?.background ?? config.background ?? imageProfile?.defaults.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds ?? config.videoSeconds ?? defaultConfig.videoSeconds,
-        vquality: node?.metadata?.vquality || (veo ? veo.resolutions[0] : config.vquality || defaultConfig.vquality),
+        vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoFastMode: node?.metadata?.fastMode ?? config.videoFastMode ?? "",
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node?.metadata?.videoMode || (veo ? veo.modes[0] : config.videoMode || defaultConfig.videoMode),
+        videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
@@ -166,15 +166,17 @@ export function isGenerationCanceled(error: unknown) {
 }
 
 export function findRetrySourceNode(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const queue = connections.filter((connection) => connection.toNodeId === nodeId).map((connection) => connection.fromNodeId);
+    const graph = { nodes, connections };
+    const index = canvasNodeIndex(nodes);
+    const queue = canvasNeighbors(graph, nodeId, "upstream", "connection").map(node => node.id);
     const visited = new Set<string>();
     while (queue.length) {
         const id = queue.shift()!;
         if (visited.has(id)) continue;
         visited.add(id);
-        const node = nodes.find((item) => item.id === id);
+        const node = index.get(id)?.node;
         if (node?.type === CanvasNodeType.Config) return node;
-        connections.filter((connection) => connection.toNodeId === id).forEach((connection) => queue.push(connection.fromNodeId));
+        canvasNeighbors(graph, id, "upstream", "connection").forEach(node => queue.push(node.id));
     }
     return null;
 }

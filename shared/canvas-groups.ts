@@ -19,13 +19,19 @@ function containsCenter(group: CanvasNodeData, node: CanvasNodeData) {
 }
 
 export function findGroupDropTarget(movedIds: Set<string>, nodes: CanvasNodeData[]) {
-    if (nodes.some((node) => movedIds.has(node.id) && node.type === "group")) return null;
-    const movingNodes = nodes.filter((node) => movedIds.has(node.id) && node.type !== "group");
+    const movingNodes: CanvasNodeData[] = [];
+    for (const node of nodes) {
+        if (!movedIds.has(node.id)) continue;
+        if (node.type === "group") return null;
+        movingNodes.push(node);
+    }
     if (!movingNodes.length) return null;
+    const bounds = nodeBounds(movingNodes);
     // Walk backwards instead of copying and reversing; this runs on every drag frame.
     for (let index = nodes.length - 1; index >= 0; index -= 1) {
         const group = nodes[index];
         if (group.type !== "group" || movedIds.has(group.id)) continue;
+        if (group.position.x > bounds.right || group.position.x + group.width < bounds.left || group.position.y > bounds.bottom || group.position.y + group.height < bounds.top) continue;
         if (movingNodes.some((node) => containsCenter(group, node))) return group;
     }
     return null;

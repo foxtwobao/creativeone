@@ -1,3 +1,4 @@
+import { normalizeMediaFile } from "@/lib/media-source";
 import { useImageGallery } from "@/hooks/use-image-gallery";
 import { useRef, useState } from "react";
 import { App, Popover } from "antd";
@@ -8,6 +9,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "./asset-picker-modal"
 export { clipboardFiles } from "./canvas-agent-clipboard";
 
 export async function agentFileAttachment(file:File):Promise<AgentAttachment> {
+    file = normalizeMediaFile(file);
     if (/\.(?:txt|md)$/i.test(file.name)) return {kind:"text",title:file.name,text:await file.text()};
     const kind=file.type.startsWith("image/")?"image":file.type.startsWith("video/")?"video":file.type.startsWith("audio/")?"audio":null;
     if(!kind)throw new Error("支持图片、视频、音频和 TXT／Markdown 文本文件");

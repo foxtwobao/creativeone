@@ -1,4 +1,5 @@
 import { StorageUsage } from "./storage-usage";
+import { GenerationDefaults } from "./generation-defaults";
 import { WorkspacePreferences } from "./workspace-preferences";
 import { ConfigPromptSources } from "./config-prompt-sources";
 import { Alert, Input } from "antd";
@@ -72,6 +73,7 @@ export function CloudConfigPanel() {
                 </div>;
             })}
         </section>
+        <GenerationDefaults />
         <WorkspacePreferences />
         {cloudSession?.user.admin ? <section className="flex flex-wrap items-center justify-between gap-4 border-t border-border/60 pt-6">
             <div className="flex items-start gap-3">

@@ -1,3 +1,4 @@
+import { normalizeMediaFile } from "@/lib/media-source";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { DOCUMENT_NODE } from "../../../../shared/director";
 import { acknowledgeAgentUiAction } from "@/services/api/server-agent";
@@ -69,6 +70,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { computeNodeAlignment, type AlignmentGuide } from "@/lib/canvas/alignment-guides";
 import { alignSelection } from "@/lib/canvas/align-selection";
 import { focusViewportForNode, applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
@@ -280,6 +282,7 @@ function InfiniteCanvasPage() {
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
+    const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
@@ -1343,7 +1346,7 @@ function InfiniteCanvasPage() {
         setIsNodeDragging(true);
     }, []);
 
-    const finishNodeDrag = useCallback((clientX?: number, clientY?: number) => {
+    const finishNodeDrag = useCallback((clientX?: number, clientY?: number, disableSnap = false) => {
         if (rafRef.current) {
             cancelAnimationFrame(rafRef.current);
             rafRef.current = null;
@@ -1353,15 +1356,19 @@ function InfiniteCanvasPage() {
         const wasClick = !dragRef.current.hasMoved && dragRef.current.initialSelectedNodes.size === 1;
         const clickedNodeId = dragRef.current.initialSelectedNodes.keys().next().value;
         const currentViewport = viewportRef.current;
-        const dx = clientX == null ? 0 : (clientX - dragRef.current.startX) / currentViewport.k;
-        const dy = clientY == null ? 0 : (clientY - dragRef.current.startY) / currentViewport.k;
+        const rawDx = clientX == null ? 0 : (clientX - dragRef.current.startX) / currentViewport.k;
+        const rawDy = clientY == null ? 0 : (clientY - dragRef.current.startY) / currentViewport.k;
         const initialPositions = dragRef.current.initialSelectedNodes;
         const movedIds = dragRef.current.movedIds;
+        const { dx, dy } = dragRef.current.hasMoved && clientX != null && clientY != null
+            ? computeNodeAlignment(nodesRef.current, initialPositions, rawDx, rawDy, currentViewport.k, disableSnap)
+            : { dx: rawDx, dy: rawDy };
 
         historyPausedRef.current = false;
         nodeDraggingRef.current = false;
         setIsNodeDragging(false);
         setDropTargetGroupId(null);
+        setAlignmentGuides([]);
         if (dragRef.current.hasMoved && clientX != null && clientY != null) {
             setNodes((prev) => {
                 const moved = prev.map((node) => {
@@ -1401,10 +1408,11 @@ function InfiniteCanvasPage() {
             const currentViewport = viewportRef.current;
 
             if (dragRef.current.isDraggingNode) {
-                const dx = (event.clientX - dragRef.current.startX) / currentViewport.k;
-                const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
+                const rawDx = (event.clientX - dragRef.current.startX) / currentViewport.k;
+                const rawDy = (event.clientY - dragRef.current.startY) / currentViewport.k;
                 const initialPositions = dragRef.current.initialSelectedNodes;
                 const movedIds = dragRef.current.movedIds;
+                const disableSnap = event.altKey;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
                     dragRef.current.hasMoved = true;
                 }
@@ -1412,6 +1420,10 @@ function InfiniteCanvasPage() {
                 // Drop-target detection and node updates both run once per frame; mousemove can fire far more often than the display refreshes.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
+                    const { dx, dy, guides } = dragRef.current.hasMoved
+                        ? computeNodeAlignment(nodesRef.current, initialPositions, rawDx, rawDy, currentViewport.k, disableSnap)
+                        : { dx: rawDx, dy: rawDy, guides: [] };
+                    setAlignmentGuides(guides);
                     const previewNodes = nodesRef.current.map((node) => {
                         const initial = initialPositions.get(node.id);
                         return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
@@ -1473,7 +1485,7 @@ function InfiniteCanvasPage() {
 
     const handleGlobalMouseUp = useCallback(
         (event: MouseEvent) => {
-            finishNodeDrag(event.clientX, event.clientY);
+            finishNodeDrag(event.clientX, event.clientY, event.altKey);
 
             selectionBoxRef.current = null;
             setSelectionBox(null);
@@ -1498,7 +1510,7 @@ function InfiniteCanvasPage() {
     );
 
     useEffect(() => {
-        const handlePointerUp = (event: PointerEvent) => finishNodeDrag(event.clientX, event.clientY);
+        const handlePointerUp = (event: PointerEvent) => finishNodeDrag(event.clientX, event.clientY, event.altKey);
         const cancelNodeDrag = () => finishNodeDrag();
         window.addEventListener("mousemove", handleGlobalMouseMove);
         window.addEventListener("mouseup", handleGlobalMouseUp);
@@ -2223,9 +2235,10 @@ function InfiniteCanvasPage() {
 
     const handleImageInputChange = useCallback(
         async (event: ReactChangeEvent<HTMLInputElement>) => {
-            const files = Array.from(event.target.files || []).filter(
+            const files = Array.from(event.target.files || []).map(normalizeMediaFile).filter(
                 (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || isAudioFile(f),
             );
+            if (files.length !== (event.target.files?.length || 0)) message.warning("部分文件不受支持，仅导入图片、视频和音频。");
             if (!files.length) {
                 uploadTargetRef.current = null;
                 event.target.value = "";
@@ -2339,14 +2352,15 @@ function InfiniteCanvasPage() {
     const handleDrop = useCallback(
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
-            const files = Array.from(event.dataTransfer.files).filter(
+            const files = Array.from(event.dataTransfer.files).map(normalizeMediaFile).filter(
                 (item) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item),
             );
+            if (files.length !== event.dataTransfer.files.length) message.warning("部分文件不受支持，仅导入图片、视频和音频。");
             if (!files.length) return;
 
             void insertMediaFiles(files,screenToCanvas(event.clientX,event.clientY));
         },
-        [insertMediaFiles,screenToCanvas],
+        [insertMediaFiles,screenToCanvas,message],
     );
 
     const startTitleEditing = useCallback(() => {
@@ -3262,6 +3276,15 @@ function InfiniteCanvasPage() {
 
                     {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>{t("canvas.references.selectingHint")}</button> : null}
 
+                    {alignmentGuides.length > 0 && <svg aria-hidden="true" className="pointer-events-none absolute left-0 top-0 h-px w-px overflow-visible" style={{ zIndex: 95 }}>
+                        {alignmentGuides.map((guide, index) => <line key={`${guide.axis}-${index}`}
+                            x1={guide.axis === "x" ? guide.position : guide.start}
+                            y1={guide.axis === "x" ? guide.start : guide.position}
+                            x2={guide.axis === "x" ? guide.position : guide.end}
+                            y2={guide.axis === "x" ? guide.end : guide.position}
+                            stroke={theme.node.activeStroke} strokeOpacity={0.75} strokeWidth={1 / viewport.k}
+                            strokeDasharray={`${4 / viewport.k} ${3 / viewport.k}`} />)}
+                    </svg>}
                     {selectionBox ? (
                         <svg
                             className="pointer-events-none absolute z-[100] overflow-visible"

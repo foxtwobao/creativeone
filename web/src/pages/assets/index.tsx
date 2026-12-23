@@ -1,3 +1,4 @@
+import { normalizeMediaFile } from "@/lib/media-source";
 import { WorkFolders } from "./work-folders";
 import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -112,7 +113,8 @@ export default function AssetsPage() {
         const failed:{file:File;reason:string}[]=[];
         let reused=0;
         try {
-            for(const [i,file] of files.entries()){
+            for(const [i,entry] of files.entries()){
+                const file=normalizeMediaFile(entry);
                 setProgress(`正在导入 ${i+1}/${files.length} · ${file.name}`);
                 try {
                     if(!/^(image|video|audio)\//.test(file.type))throw new Error("仅支持图片、视频和音频");

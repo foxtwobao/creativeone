@@ -1,3 +1,4 @@
+import { normalizeMediaFile } from "@/lib/media-source";
 import { useImageGallery } from "@/hooks/use-image-gallery";
 import { AgentPreferences } from "@/components/canvas/agent-preferences";
 // Adapted from Infinite Canvas v1.0.0 CreateComposer (MIT), using CreativeONE cloud media and billing.
@@ -66,7 +67,8 @@ export function CreationComposer({ fields, media, changeMode, fill, busy, setUpl
         lock.current = true;
         setUploading(true); setLocalUpload(true);
         try {
-            for (const item of items) {
+            for (const entry of items) {
+                const item = entry instanceof File ? normalizeMediaFile(entry) : entry;
                 const local = item instanceof File;
                 const kind = local ? item.type.split("/")[0] : item.kind;
                 if (kind === "text" && !local && item.kind === "text" && media) { fill(item.content); continue; }

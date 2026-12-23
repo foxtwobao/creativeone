@@ -1,3 +1,4 @@
+import { canvasGroupMembers, canvasNeighbors, canvasNodeIndex } from "./graph-index";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
@@ -27,9 +28,9 @@ export function buildCanvasResourceReferences(nodes: CanvasNodeData[]) {
 }
 
 export async function resolveCanvasReferenceImages(references: CanvasResourceReference[], nodes: CanvasNodeData[]) {
-    const nodesById = new Map(nodes.map((node) => [node.id, node]));
+    const nodesById = canvasNodeIndex(nodes);
     return Promise.all(references.filter((reference) => reference.kind === "image").map(async (reference) => {
-        const node = nodesById.get(reference.nodeId);
+        const node = nodesById.get(reference.nodeId)?.node;
         if (!node) throw new Error(i18n.t("agent.composer.mentions.resourceMissing", { title: reference.title }));
         const metadata = node.metadata;
         const dataUrl = await imageToDataUrl({ storageKey: metadata?.storageKey, url: reference.previewUrl });
@@ -55,7 +56,7 @@ export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[],
     if (configInputs.length) return configInputs;
     const ownInputs = expandGroupResourceNodes(getContextInputNodes(nodeId, nodes, connections), nodes);
     if (ownInputs.length) return ownInputs;
-    const node = nodes.find((item) => item.id === nodeId);
+    const node = canvasNodeIndex(nodes).get(nodeId)?.node;
     return node && isResourceNode(node) ? [node] : [];
 }
 
@@ -68,16 +69,15 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData
 }
 
 function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    return connections
-        .filter((connection) => connection.toNodeId === nodeId)
-        .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-        .filter((node): node is CanvasNodeData => Boolean(node && isCanvasReferenceNode(node, nodes)));
+    return canvasNeighbors({ nodes, connections }, nodeId, "upstream", "connection")
+        .filter(node => isCanvasReferenceNode(node, nodes));
 }
 
 function getConnectedConfigInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const configConnection = connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config);
-    if (!configConnection) return [];
-    return getContextInputNodes(configConnection.toNodeId, nodes, connections).filter((node) => node.id !== nodeId);
+    const configNode = canvasNeighbors({ nodes, connections }, nodeId, "downstream", "connection")
+        .find(node => node.type === CanvasNodeType.Config);
+    if (!configNode) return [];
+    return getContextInputNodes(configNode.id, nodes, connections).filter((node) => node.id !== nodeId);
 }
 
 function hasGroupResources(node: CanvasNodeData, nodes: CanvasNodeData[]) {
@@ -98,7 +98,7 @@ export function getGroupResourceNodes(groupId: string, nodes: CanvasNodeData[]) 
     const collect = (id: string): CanvasNodeData[] => {
         if (seen.has(id)) return [];
         seen.add(id);
-        return nodes.filter((node) => node.metadata?.groupId === id).flatMap((node) => node.type === CanvasNodeType.Group ? collect(node.id) : isResourceNode(node) ? [node] : []);
+        return canvasGroupMembers(nodes, id).flatMap((node) => node.type === CanvasNodeType.Group ? collect(node.id) : isResourceNode(node) ? [node] : []);
     };
     return collect(groupId);
 }

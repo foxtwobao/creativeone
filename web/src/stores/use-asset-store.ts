@@ -1,3 +1,4 @@
+import { normalizeMediaFile } from "@/lib/media-source";
 import { create } from "zustand";
 import { archiveUpload, type UploadSource, fetchAssets, createAsset, patchAsset, deleteAsset } from "@/services/api/assets";
 import { assertReferenceImageSize, imagePreviewUrl, previewUrlFor, cleanupUnusedImages } from "@/services/image-storage";
@@ -77,6 +78,7 @@ export const useAssetStore = create<AssetStore>()((set) => ({
 }));
 
 export function archiveMedia(file: Blob, source: UploadSource = "参考素材", title = file instanceof File ? file.name : "粘贴图片", folder?: string) {
+    file = file instanceof File ? normalizeMediaFile(file) : file;
     return run(async () => {
         if (file.type.startsWith("image/")) assertReferenceImageSize(file.size);
         const {asset, reused} = await archiveUpload(file, source, title.trim() || source, folder);
