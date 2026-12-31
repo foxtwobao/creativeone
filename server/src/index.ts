@@ -24,6 +24,7 @@ import { announcementsRouter } from "./announcements.js";
 import { integrationsRouter } from "./integrations.js";
 import { mcpMetadataRouter } from "./mcp-auth.js";
 import { mcpRouter } from "./mcp.js";
+import { mcpConfirmationRouter } from "./mcp-confirmation.js";
 import { agentRouter } from "./agent/routes.js";
 import { startAgentWorker } from "./agent/worker.js";
 
@@ -39,6 +40,7 @@ app.use("/api", publicMediaRouter);
 app.use("/api/auth/reseller/callback", resellerCallbackRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/integrations/v1", integrationsRouter);
+app.use("/api/mcp/confirm", mcpConfirmationRouter);
 app.use("/api/mcp", mcpRouter);
 app.use("/api", requireUser, csrf);
 app.use("/api", (req, res, next) => req.method === "PUT" && req.path.startsWith("/files/") ? next() : express.json({ limit: env.MAX_JSON_BYTES })(req, res, next));

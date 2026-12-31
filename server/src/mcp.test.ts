@@ -83,10 +83,11 @@ test("Cloud MCP exposes OAuth discovery and enforces token audience, identity, s
                 result: taskStatus === "succeeded" ? { data: [{ file: { url: "/api/files/image_files/result.png" } }] } : undefined,
             }] : [] };
         }
-        if (sql.startsWith("SELECT * FROM files WHERE user_id=$1 AND namespace=$2 AND key=$3 AND NOT delete_requested")) {
+        if (sql.startsWith("SELECT * FROM files WHERE user_id=$1 AND namespace=$2 AND key=$3")) {
             assert.deepEqual(values, ["alice", "image_files", "result.png"]);
-            return { rows: fileDeleted ? [] : [{ disk_id: outputId, mime_type: "image/png" }] };
+            return { rows: fileDeleted ? [] : [{ disk_id: outputId, mime_type: "image/png", bytes: outputBytes.length }] };
         }
+        if (sql.includes("FROM mcp_generation_requests")) return { rows: [], rowCount: 0 };
         assert.fail(`Unexpected query: ${sql}`);
     }) as typeof db.query;
     const app = express();
@@ -140,7 +141,7 @@ test("Cloud MCP exposes OAuth discovery and enforces token audience, identity, s
         const resourceMetadata = await metadataResponse.json() as any;
         assert.equal(resourceMetadata.resource, "https://creative.test/api/mcp");
         assert.deepEqual(resourceMetadata.authorization_servers, ["https://idone.test"]);
-        assert.deepEqual(resourceMetadata.scopes_supported, ["creative:read", "creative:files"]);
+        assert.deepEqual(resourceMetadata.scopes_supported, ["creative:read", "creative:generate", "creative:files", "creative:assets", "creative:assets:write", "canvas:read", "canvas:write"]);
         const foreignOrigin = await mcpFetch(origin + "/.well-known/oauth-protected-resource/api/mcp", { headers: { Origin: "https://other.test" } });
         assert.equal(foreignOrigin.status, 403);
         assert.equal((await initialize({ Host: "other.test" })).status, 404);
@@ -183,7 +184,7 @@ test("Cloud MCP exposes OAuth discovery and enforces token audience, identity, s
     await t.test("SDK initialization, tools, capabilities, and task reads are read-only", async () => {
         assert.equal(client.getServerVersion()?.version, (await readFile(new URL("../../VERSION", import.meta.url), "utf8")).trim());
         const tools = await client.listTools();
-        assert.deepEqual(tools.tools.map(tool => tool.name), ["creative_capabilities", "creative_get_job", "creative_get_output"]);
+        assert.deepEqual(tools.tools.map(tool => tool.name), ["creative_capabilities", "creative_get_job", "creative_get_output", "creative_get_asset_file"]);
         assert.ok(tools.tools.every(tool => tool.annotations?.readOnlyHint));
         const job = await client.callTool({ name: "creative_get_job", arguments: { operationId } });
         assert.equal((job.structuredContent as any).status, "queued");

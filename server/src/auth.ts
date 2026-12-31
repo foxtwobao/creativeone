@@ -31,7 +31,7 @@ function query(req: Request) {
 function returnPath(value: string, origin: string) {
     if (!value.startsWith("/") || value.startsWith("//") || /[\\\s]/.test(value)) throw new HttpError(400, "INVALID_RETURN_PATH");
     const url = new URL(value, origin);
-    if (url.origin !== origin || !/^\/(?:$|studio$|image$|video$|assets$|prompts$|canvas(?:\/[^/]+)?$|config$|admin\/(?:channels|tasks)$|tasks$)/.test(url.pathname)) {
+    if (url.origin !== origin || !/^\/(?:$|studio$|image$|video$|assets$|prompts$|canvas(?:\/[^/]+)?$|mcp\/confirm\/[0-9a-f-]{36}$|config$|admin\/(?:channels|tasks)$|tasks$)/.test(url.pathname)) {
         throw new HttpError(400, "INVALID_RETURN_PATH");
     }
     url.searchParams.delete("authError");

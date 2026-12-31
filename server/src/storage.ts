@@ -292,6 +292,22 @@ export async function addTextOrImageAsset(userId:string,value:unknown,client:Pic
     await writeAssets(userId,assets,client);
     return asset;
 }
+export async function addCreativeAsset(userId:string,value:unknown,client:Pick<typeof db,"query">) {
+    const data=assetInput.parse(value);
+    await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[userId]);
+    for(const reference of fileReferences(data))if(!(await client.query("SELECT 1 FROM files WHERE user_id=$1 AND key=$2 AND NOT delete_requested",[userId,reference])).rowCount)throw new HttpError(409,"FILE_NOT_SYNCED");
+    if(data.kind!=="text"){
+        const namespace=data.kind==="image"?"image_files":"media_files";
+        const url=fileUrl(namespace,data.data.storageKey||"");
+        const file=await storedFileInfo(userId,url,client);
+        if(!file.mimeType.startsWith(`${data.kind}/`))throw new HttpError(415,"UNSUPPORTED_MEDIA");
+        if(data.kind==="image")data.data={...file,dataUrl:url};
+        else data.data={...file,url};
+    }
+    const now=new Date().toISOString(),asset={...data,id:randomUUID(),createdAt:now,updatedAt:now};
+    await writeAssets(userId,[asset,...await readAssets(userId,client)],client);
+    return asset;
+}
 storageRouter.get("/assets", async (_req, res) => res.json({ assets: await readAssets(res.locals.user.id) }));
 storageRouter.all(["/assets", "/assets/:id"], async (req, res, next) => {
     if (!["POST", "PATCH", "DELETE"].includes(req.method)) return next();

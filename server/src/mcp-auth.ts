@@ -8,9 +8,9 @@ import { HttpError, noCache } from "./http.js";
 
 export const mcpResource = `${env.APP_ORIGIN}/api/mcp`;
 const metadataUrl = `${env.APP_ORIGIN}/.well-known/oauth-protected-resource/api/mcp`;
-export const mcpScopes = ["creative:read", "creative:files"];
+export const mcpScopes = ["creative:read", "creative:generate", "creative:files", "creative:assets", "creative:assets:write", "canvas:read", "canvas:write"];
 
-declare global { namespace Express { interface Locals { mcpScopes: Set<string>; } } }
+declare global { namespace Express { interface Locals { mcpScopes: Set<string>; mcpClientId: string; } } }
 
 export const mcpSite: RequestHandler = (req, _res, next) => {
     if (env.MCP_ENABLED !== "true" || !env.MCP_OAUTH_CLIENT_IDS.length || req.get("Host") !== new URL(env.APP_ORIGIN).host) throw new HttpError(404, "not_found");
@@ -53,6 +53,7 @@ export const requireMcpUser: RequestHandler = async (req, res, next) => {
     if (!scopes.has("creative:read")) throw new HttpError(403, "insufficient_scope");
     res.locals.user = await creativeAccessUser(token, claims.sub);
     res.locals.mcpScopes = scopes;
+    res.locals.mcpClientId = claims.client_id;
     next();
 };
 

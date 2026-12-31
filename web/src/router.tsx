@@ -21,6 +21,7 @@ const ChannelsPage = lazyWithReload(() => import("@/pages/admin/channels"));
 const AdminTasksPage = lazyWithReload(() => import("@/pages/admin/tasks"));
 const AdminAgentPage = lazyWithReload(() => import("@/pages/admin/agent"));
 const PricingPage = lazyWithReload(() => import("@/pages/pricing"));
+const McpConfirmationPage = lazyWithReload(() => import("@/pages/mcp-confirmation"));
 
 export const router = createBrowserRouter([
     {
@@ -52,6 +53,7 @@ export const router = createBrowserRouter([
             { path: "/admin/tasks", element: <AdminTasksPage /> },
             { path: "/admin/agent", element: <AdminAgentPage /> },
             { path: "/tasks", element: <Navigate to="/assets?view=tasks" replace /> },
+            { path: "/mcp/confirm/:operationId", element: <McpConfirmationPage /> },
         ],
     },
     { path: "*", element: <Suspense fallback={<div className="p-6">加载中…</div>}><NotFound /></Suspense> },

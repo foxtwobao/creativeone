@@ -74,7 +74,6 @@ ONE 对接以最新指南为主要依据：通用流程遵循 HomeONE `docs/one-
 
 - Agent 凭据检查限流：New API 将 `/api/usage/token/` 只读接口放入关键操作的共享 IP 限流，默认 20 次 / 20 分钟，多步 Agent 每次检查凭据容易耗尽；Reseller 又将 429 转成 503 丢失原因。当前窗口恢复后同账号检查已返回 ready，本项目准确暂停提示与原运行手动继续已转待测。长期需要在 New API 项目单独确认只读接口的限流作用域与预算，在 Reseller 项目明确传递限流与等待信息；CreativeOne 不缓存凭据来绕过逐次授权检查、不静默调整边界、不直接修改关联项目。证据与建议见 `docs/handoffs/agent-key-check-rate-limit.md`。
 
-## CreativeONE 云端 MCP OAuth 与付费生成
+## CreativeONE 云端 MCP OAuth 联调
 
-- 本地 Codex 通过 IDONE OAuth 公共客户端登录云端 MCP。当前服务端只接受已签名、精确 MCP resource audience、授权 client allowlist 与 `creative:read` scope 的 RFC 9068 JWT，并通过 IDONE UserInfo 核对令牌身份。先由 IDONE/平台管理员确认授权码 + PKCE S256、客户端注册/登记、回环端口回调、目标资源、scope 签发和用户/令牌撤权可验证性；记录已登记 client ID 与精确 resource audience 后运行真实 Codex 登录验收。若现有 IDONE 令牌无法提供这些契约，先在 IDONE/平台完成相应支持，再启用 `MCP_ENABLED=true`；不得将普通登录 access token 作为 MCP token，也不得降低 audience/scope 校验。
-- 在 IDONE 验证通过前保持 `MCP_ENABLED=false`。P0 已提供默认关闭的 Streamable HTTP 路由、受保护资源发现、读取能力/本人任务/作品下载工具和受保护的作品下载接口。后续实现图片生成待确认记录、同域本人 Cookie + CSRF 确认、跨 REST/MCP `operationId` 幂等、确认后提交原任务和恢复查询；费用无法核实或授权发生变化时停止并重新展示确认。不得接受模型传入的确认布尔值。再按媒体、素材和画布计划扩展，维持现有 BotONE REST 合同并测试跨入口并发。
+- P1 云端 MCP 资源入口、P2 图片/视频/音乐创作确认与结果交付、P3 素材库及画布工具已实现，详见[待测清单](/docs/progress/pending-test)和[设计交接稿](../../../handoffs/creativeone-cloud-mcp-design.md)。真实启用前由 IDONE/平台管理员确认公共客户端登记、授权码 + PKCE S256、回环端口回调、精确资源 audience、scope 签发与用户/令牌撤权；随后使用本地 Codex 完成真实登录和端到端验收。当前服务只接受符合资源服务器校验的签名访问令牌并核对 IDONE UserInfo 身份，不得用普通登录令牌替代 MCP OAuth 令牌或放宽 audience/scope 校验。验收完成前保持 `MCP_ENABLED=false`。

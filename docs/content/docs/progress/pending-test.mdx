@@ -5,10 +5,11 @@ description: Implemented changes that still need manual verification
 
 # Pending Tests
 
-## CreativeONE 云端 MCP P0
+## CreativeONE 云端 MCP P1–P3
 
-- 本地模拟 IDONE、RFC 9068 签名密钥和 MCP 客户端验证了 Streamable HTTP 初始化、工具列表、模型目录只读查询、本人任务读取和 OAuth 保护的作品下载。已拒绝错误 resource audience、issuer、签名、令牌类型、无读取 scope、错误 subject、UserInfo 服务错误和撤权响应、过期令牌、未登记 OAuth client、跨用户任务读取，以及已隐藏、已删除或磁盘缺失的作品。也验证 MCP 关闭、无客户端白名单、跨站 Origin 和主机拒绝。定向鉴权/MCP 测试 32 项通过；设置测试所需环境后，非数据库测试回归 129 项通过、8 项数据库测试跳过。未提供独立测试数据库，数据库集成测试未运行。
-- 服务默认 `MCP_ENABLED=false`，并要求显式配置 `MCP_OAUTH_CLIENT_IDS`。未联系 IDONE 或生产服务； IDONE 的授权发现、公共客户端 PKCE/回环 redirect、目标 resource 与 scope 签发、实际 JWT access-token 类型和撤权行为均未验证，不能向本地 Codex 宣称已经完成 OAuth 登录接入。先完成 TODO 所列 IDONE 与 Codex 验收后才可启用。P0 只读工具不提交创作、不扣费；图片生成准备、本人付费确认与提交仍待实现。
+- P1 实现默认关闭的 Streamable HTTP MCP 资源、受保护资源发现、RFC 9068 Bearer 校验、精确 audience/client/scope 检查及 IDONE UserInfo 身份复核。P2 实现图片/视频/音乐能力查询、参考媒体上传、待确认申请、CreativeONE 站内 Cookie + CSRF 确认、跨 REST/MCP 操作编号幂等、任务查询和受 OAuth 保护的多文件下载。P3 实现素材搜索/读取/作品归档，以及云端画布项目读取和插入既有作品；没有开放任意画布编辑。
+- 本地模拟 IDONE 和 MCP SDK 客户端已验证身份/令牌拒绝、站点和授权开关、确认前不建任务、价格变化要求重新确认、双击确认只建一个任务、REST/MCP 重复编号处理、素材与文件分离授权、画布读写 scope 过滤、作品文件归属、版本冲突和 mutation 重放。P1–P3 定向 MCP/能力测试 25 项通过。服务端全量 `npm test` 为 135 项通过、7 项失败、8 项跳过；失败的 7 项需要隔离测试数据库或专用测试环境变量，本次环境未配置。Web 类型检查因未安装 TypeScript 编译器未运行。
+- 真实 IDONE 公共客户端授权、PKCE、Codex 回环回调、resource audience/scope 签发和撤权尚未联调，服务继续保持 `MCP_ENABLED=false`。管理员完成登记和配置后，在测试环境验收 Codex 登录/换号/退出授权、登录用户无创作资格时的表现、模型授权撤销、图片/视频/音乐真实任务与账单、多输出下载、素材 scope 与下载 scope 隔离，以及两个浏览器并发修改画布时的冲突恢复。确认页刷新和重复提交不得重复创建收费任务。未完成真实验收前不开放生产入口。
 
 ## Infinite Canvas 1.1 功能适配
 

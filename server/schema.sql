@@ -312,3 +312,18 @@ ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS integration_sent boolean N
 CREATE UNIQUE INDEX IF NOT EXISTS generation_tasks_user_operation ON generation_tasks(user_id,integration_operation) WHERE integration_operation IS NOT NULL;
 
 ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS integration_config jsonb;
+
+CREATE TABLE IF NOT EXISTS mcp_generation_requests (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    operation_id uuid NOT NULL,
+    client_id text NOT NULL,
+    original_request jsonb NOT NULL,
+    snapshot jsonb NOT NULL,
+    snapshot_id text NOT NULL,
+    summary jsonb NOT NULL,
+    status text NOT NULL CHECK (status IN ('awaiting_confirmation','declined','submitted')),
+    task_id uuid REFERENCES generation_tasks(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, operation_id)
+);

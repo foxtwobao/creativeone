@@ -7,6 +7,8 @@ import { env } from "./config.js";
 import { HttpError } from "./http.js";
 import { integrationModels } from "./integration-models.js";
 import { modelProvider } from "./tokenone.js";
+import { storedFileInfo } from "./storage.js";
+import { taskMedia } from "../../shared/works.js";
 
 export const creativeAuthorizationCodes = new Set(["APP_USER_LOGIN_REQUIRED", "APP_USER_AUTHORIZATION_REQUIRED", "EMAIL_NOT_VERIFIED"]);
 
@@ -28,15 +30,17 @@ export async function findCreativeTask(client: Pick<typeof db, "query">, userId:
 
 export async function creativeOutputs(task: any) {
     const result = task.result;
-    const files = task.capability === "audio" ? result?.audios?.map((a: any) => a.file) : task.capability === "image" ? result?.data?.map((a: any) => a.file) : [result?.file];
-    const found: { id: string; mimeType: string; name: string; path: string }[] = [];
+    const files = task.capability === "audio" ? result?.audios?.map((item: any) => item.file)
+        : task.capability === "image" ? result?.data?.map((item: any) => item.file) : taskMedia(task);
+    const found: { id: string; mimeType: string; name: string; path: string; bytes: number; width?: number; height?: number; durationMs?: number }[] = [];
     for (const file of files || []) {
-        const match = /^\/api\/files\/(image_files|media_files)\/(.+)$/.exec(file?.url || "");
+        const match = /^\/api\/files\/(image_files|media_files)\/([^/?#]+)$/.exec(file?.url || "");
         if (!match) continue;
         const row = (await db.query("SELECT * FROM files WHERE user_id=$1 AND namespace=$2 AND key=$3 AND NOT delete_requested", [task.user_id, match[1], decodeURIComponent(match[2])])).rows[0];
         if (!row) continue;
         try { await access(resolve(env.MEDIA_DIR, row.disk_id)); } catch { continue; }
-        found.push({ id: row.disk_id, mimeType: row.mime_type, name: `${row.disk_id}.${row.mime_type.split("/")[1].replace(/[^a-z0-9]/gi, "")}`, path: resolve(env.MEDIA_DIR, row.disk_id) });
+        const info = await storedFileInfo(task.user_id, file.url);
+        found.push({ id: row.disk_id, mimeType: row.mime_type, name: `${row.disk_id}.${row.mime_type.split("/")[1].replace(/[^a-z0-9]/gi, "")}`, path: resolve(env.MEDIA_DIR, row.disk_id), bytes: info.bytes, width: info.width, height: info.height, durationMs: info.durationMs });
     }
     return found;
 }

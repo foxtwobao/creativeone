@@ -1,12 +1,12 @@
 # CreativeONE 云端 MCP 设计稿
 
-已实现本地模拟可验证的 P0 远程 MCP 只读入口。生产入口保持默认关闭，Codex OAuth、真实 IDONE 授权及创作提交尚未联调。基线为 `main@b2c64de`。
+P1 云端 MCP 资源入口与 Bearer 鉴权、P2 图片/视频/音乐任务和站内本人确认、P3 素材检索/作品归档及云端画布读写工具已实现。当前通过本地模拟 IDONE 与 MCP 客户端验证，生产入口保持默认关闭。IDONE 对 Codex 公共客户端的真实 OAuth 授权、真实模型提交和完整媒体交付尚未联调。设计起点为 `main@b2c64de`。
 
 ## 1. 用户能完成什么
 
 用户在 AgentONE 或其他支持远程 MCP 的客户端说「用这张产品图做一张横版海报」。助手查询可用模型，提供参数与参考图，用户核对后确认一次。客户端拿到操作编号，关闭对话也不影响后台生成。再次打开后可查询进度、取回作品，或在 CreativeONE 作品页查看。整个过程无需本机 Canvas Agent 和持续打开的画布。
 
-首版先打通图片，沿用同一任务协议逐项开放视频、歌曲和纯音乐。随后开放素材检索与云端画布读写。首版不开放配音、删除、批量提交、管理操作，也不模拟浏览器选区和视口。BotONE 保留现有 REST 接入，禁止同一个意图同时向两个入口提交。
+当前实现复用同一任务协议处理图片、视频、歌曲和纯音乐。素材工具支持搜索、读取及将既有作品归档到素材库；画布工具支持列出/读取本人项目并插入既有作品。未开放配音、删除、批量提交、管理操作、任意画布编辑或浏览器选区/视口模拟。BotONE 保留现有 REST 接入，禁止同一个意图同时向两个入口提交。
 
 ## 2. 部署与复用边界
 
@@ -37,7 +37,7 @@ BotONE ── /api/integrations/v1 ── 原有公共创作鉴权及 REST 路�
 - CreativeONE 作为受保护资源，提供 `/.well-known/oauth-protected-resource/api/mcp` 元数据，401 通过 `WWW-Authenticate` 指明发现地址。此路径需在静态页面兜底之前转到服务端。IDONE 优先作为授权服务器，先以预登记客户端验证授权码、PKCE 和资源绑定。授权发现与工具执行分开。
 - **上线前置条件**。现有公共接口通过 IDONE UserInfo 取得 `iss/sub`，其 `aud` 表示签发客户端，不能据此证明令牌专用于 MCP。需先核实 IDONE 能否给已登记 Codex OAuth 公共客户端签发符合 RFC 9068 的 JWT access token，且提供精确的 MCP resource audience、scope 和可验证签名。当前验证代码要求 `typ=at+jwt`，检查 `iss/aud/exp/sub/iat/jti/client_id`，再以 IDONE UserInfo 复验当前令牌的 subject。若 IDONE 现网令牌不是这种格式，应按 IDONE 正式的资源服务器验证方式调整，保持端点关闭，不能为了兼容旧登录令牌跳过目标资源和 scope 验证。
 - 每次请求验证 Bearer 的签发方、有效性、目标资源和权限，按受信身份 `(issuer, sub)` 映射当前用户。只复用与实际令牌类型兼容的身份验证逻辑。MCP 不接受 Cookie 回退、模型传入的用户 ID 或客户端自报的授权状态。不得将 MCP 令牌透传给模型、TokenONE 或其他业务 API。
-- 建议权限为 `creative:read`（能力及本人任务）、`creative:generate`（申请生成）、`creative:files`（上传和取回文件）。画布另授 `canvas:read`、`canvas:write`。工具清单按权限过滤，执行时再次鉴权。模型资格仍由 CreativeONE 和 Reseller 判定。只有登录身份时不自动获得创作资格。
+- 权限为 `creative:read`（能力及本人任务）、`creative:generate`（准备生成申请）、`creative:files`（上传和取回媒体）、`creative:assets`（检索和读取素材）、`creative:assets:write`（将本人作品保存为素材）。画布另授 `canvas:read`、`canvas:write`，目前写权限仅插入既有作品。工具清单按权限过滤，文件 HTTP 路由逐次检查 scope 和账号归属。模型资格仍由 CreativeONE 和 Reseller 判定。只有登录身份时不自动获得创作资格。
 
 ### 本地 Codex 首次接入
 
@@ -57,7 +57,7 @@ codex mcp list
 
 命令参数已按当前 Codex CLI `codex mcp add` 与 `codex mcp login --help` 核对。部署方完成 IDONE 客户端注册和服务配置后，登录时明确请求只读目录与文件下载权限。用 `codex mcp list` 检查配置，再在新会话中要求「只调用 creative_capabilities 查询可用图片模型，不创建任务」。以工具返回当前账号的目录且无新增任务作为成功标准。另验收拒绝授权、换号、失效后重新登录与撤销后拒绝访问。
 
-## 4. 第一阶段工具合同
+## 4. MCP 工具合同与付费确认
 
 | 工具 | 输入 | 结果与副作用 |
 | --- | --- | --- |
@@ -65,6 +65,17 @@ codex mcp list
 | `creative_prepare` | `operationId, kind, model, prompt`，可选 `preset, parameters, references` | 校验并保存待确认请求，返回操作摘要、确认页地址和 `awaiting_confirmation`。不提交模型 |
 | `creative_get_job` | `operationId` | 查询本人确认状态、任务状态、全部有序输出和公开错误码，不触发生成 |
 | `creative_get_output` | `operationId, outputId` | 确认文件仍可用，返回文件名、MIME 类型及受保护的下载地址。无公开永久链接 |
+| `creative_list_assets` | 可选 `kind, query` | 按类型和关键词检索本人素材，返回公开元数据 |
+| `creative_get_asset` | `assetId` | 读取本人文本素材，或返回媒体元数据；有 `creative:files` 时附受保护下载地址 |
+| `creative_save_output_as_asset` | `operationId, outputId, title`，可选 `tags` | 将本人已完成作品归档为新素材，不重新生成 |
+| `creative_get_asset_file` | `assetId` | 返回本人素材的 OAuth 保护下载地址 |
+| `canvas_list_projects` | 无 | 列出本人云端画布项目摘要与版本 |
+| `canvas_get_project` | `projectId` | 读取本人项目节点、连线和内容/生成版本 |
+| `canvas_add_output` | 项目/作品 ID、预期版本和 `mutationId` | 把本人已有作品插入项目；以版本校验及稳定 mutation ID 支持安全重试 |
+
+`creative_prepare` 仅建立待本人确认的请求快照，不创建模型任务。确认页重新检查当前模型授权、参数和价格，数据变化时要求用户重新核对；确认提交与任务回执在同一数据库事务中写入。价格不可验证或模型授权被撤销时不提交。REST 和 MCP 共用任务编号与执行器。
+
+`creative:assets` 与 `creative:files` 分开授权。素材元数据可在素材 scope 下读取，媒体下载仍需要文件 scope。画布写入仅接受本人任务中的既有输出，不接受任意节点或文件 URL。
 
 `operationId` 为调用端为一次用户意图生成并持久保存的 UUID。`references` 为本人可访问的文件 ID 数组。模型和参数以能力查询结果为准，拒绝未声明字段。工具以 `structuredContent` 返回对象，同时提供简短文本摘要。以下仅展示 `tools/call` 的业务参数，省略协议元数据，型号仅为占位。
 
@@ -107,9 +118,9 @@ awaiting_confirmation ──取消──> declined
 - 协议错误使用 JSON-RPC 错误。认证失败返回 HTTP 401，资源权限不足返回 403。已认证的工具业务失败使用 `isError: true` 和稳定错误码，如 `authorization_required`、`invalid_parameters`、`operation_conflict`、`not_found`。查询成功但任务失败时正常返回 `status: failed`。跨账号访问和不存在统一为 `not_found`。
 - 复用现有媒体、模型及执行策略。本文不新增具体超时、重试、并发或文件上限。待确认记录的清理周期和引用保留策略在启用前确定，清理后不得复活旧确认链接。
 
-## 6. 云端画布扩展
+## 6. 云端画布工具
 
-优先支持「把刚生成的海报放到指定项目」。`canvas_list_projects` 只列本人项目摘要，`canvas_get_project` 返回节点、连线、`contentRevision` 与 `generationRevision`，`canvas_add_output` 接收 `projectId, expectedContentRevision, operationId, outputId, mutationId`，插入一个引用既有作品的新节点。`mutationId` 去重，同一结果可由用户明确要求多次使用。插入作品不触发再次计费。
+当前支持「把已有作品放到指定项目」。`canvas_list_projects` 只列本人项目摘要，`canvas_get_project` 返回节点、连线、`contentRevision` 与 `generationRevision`，`canvas_add_output` 接收 `projectId, expectedContentRevision, expectedGenerationRevision, operationId, outputId, mutationId`，插入一个引用既有作品的新节点。`mutationId` 去重，同一结果可由用户明确要求多次使用。插入作品不触发再次计费。
 
 复用 `server/src/business.ts` 的用户归属和版本规则，写入前锁定项目并校验输出所有权与可用性。内容冲突返回 `revision_conflict` 和当前版本，重新读取后再决定。生成回填与纯视图变化分别处理，避免覆盖网页尚未保存的内容。后续再扩展文本草稿、布局和连线。独立评审覆盖、删除、批量付费操作。素材库检索与任务文件 ID 的映射也需独立验证。
 
@@ -117,10 +128,9 @@ awaiting_confirmation ──取消──> declined
 
 | 阶段 | 可验证结果 |
 | --- | --- |
-| 0 接入验证 | 本地模拟授权服务器已验证资源发现、工具列表、RFC 9068 签名/issuer/audience/有效期/身份/scope/client allowlist 拒绝和本人任务读取；待 IDONE 真实资源授权、Codex OAuth 回环回调、撤权行为验收 |
-| 1 图片闭环 | 共用服务提取后原 REST 测试通过。测试账号完成查模型、准备、本人确认、查任务、取图，关闭客户端后后台仍能完成 |
-| 2 媒体扩展 | 覆盖参考素材、视频异步结果、音乐多文件、部分输出、文件丢失和不支持附件的客户端 |
-| 3 云端画布 | 不打开画布也可将作品放到本人项目。验证版本冲突、重复请求、跨账号隔离、网页刷新与生成回填 |
+| P1 云端入口 | 本地模拟已验证资源发现、工具清单、签名/issuer/audience/有效期/身份/scope/client allowlist 和账号隔离；待真实 IDONE/Codex OAuth 登录、回环回调与撤权验收 |
+| P2 创作和交付 | 本地模拟覆盖图片/视频/音乐准备、站内确认、幂等任务、参考媒体、异步任务查询、多个有序输出和受保护下载；待真实账号与模型服务验收 |
+| P3 素材和画布 | 本地模拟覆盖素材读取/归档、独立素材/文件 scope、云端项目读取/插入、版本冲突和 mutation 重放；待真实账号浏览器及多设备验收 |
 
 所有阶段都要覆盖用户换号、令牌失效、模型资格撤销、重复确认、确认后响应丢失、REST 与 MCP 并发提交。使用本地替身统计任务和上游提交次数，排除自动重复付费。验收日志只记录请求号、内部账号标识、操作编号、工具、耗时和公开结果码，避免记录正文、令牌和文件。观察请求错误、重复提交拦截、未知任务和附件交付失败。无真实流量数据前不预估容量，优先测量身份校验耗时、数据库锁等待与媒体带宽。
 

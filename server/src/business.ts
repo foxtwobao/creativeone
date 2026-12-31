@@ -57,7 +57,7 @@ function stripCanvasTaskIds(node: z.infer<typeof canvasNode>): CanvasNodeData {
     return { ...node, ...(metadata ? { metadata: { ...metadata, generationTaskId: undefined, texts: metadata.texts?.map((text) => ({ ...text, generationTaskId: undefined })), ...(Array.isArray(metadata.images) ? { images: metadata.images.map((image) => ({ ...image, generationTaskId: undefined })) } : {}) } } : {}) } as CanvasNodeData;
 }
 
-function canvasProject(row: any) {
+export function canvasProject(row: any) {
     return {
         id: row.id, title: row.title, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
         nodes: row.nodes, connections: row.connections, chatSessions: row.chat_sessions, activeChatId: row.active_chat_id,
