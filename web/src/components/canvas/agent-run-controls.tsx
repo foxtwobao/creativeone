@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AgentConfirmation, AgentQuestions } from "./agent-interaction";
 import { actions } from "./canvas-server-agent-format";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { useOneNavigation } from "@/hooks/use-one-navigation";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { compactAgentThread, answerAgentRun, confirmAgentRun, reviseAgentGeneration, type AgentThread } from "@/services/api/server-agent";
 const statuses:Record<string,string>={queued:"已受理 · 排队中",running:"正在处理",waiting_input:"等待补充",waiting_confirmation:"等待确认",waiting_tasks:"后台生成中",completed:"本轮结束",failed:"执行失败",cancelled:"已停止",unknown:"模型结果待确认"};
@@ -38,10 +39,11 @@ export function AgentRunControls({thread,busy,act,onFocusNode,draft,afterAnswer,
 }){
     const theme=canvasThemes[useThemeStore(state=>state.theme)];
     const {modal}=App.useApp();
+    const {rechargeLink}=useOneNavigation();
     const threadId=thread.id;
     const active=thread?.runs.find(run => run.id === thread?.activeRunId);
     const latest=active || thread?.runs.at(-1);
-    const lastItem=thread?.items.at(-1),hasRejectionMessage=latest?.error==="AGENT_MODEL_REJECTED"&&lastItem?.turnId===latest.id&&lastItem?.role==="system";
+    const lastItem=thread?.items.at(-1),hasRejectionMessage=latest?.error==="AGENT_MODEL_REJECTED"&&lastItem?.turnId===latest.id&&lastItem?.role==="system"&&lastItem.text===latest.errorMessage;
     const argumentRecovery=active?.wait?.type === "tool_arguments" ? active : !active && latest?.status === "failed" && latest.error === "AGENT_INVALID_TOOL_ARGUMENTS" ? latest : undefined;
     const answer=(action:string) => void act(async () => {scrollToLatest?.();const target=action === "correct_tool_arguments" ? argumentRecovery : active;if (target) {await answerAgentRun(target.id,target.waitVersion,action,draft);afterAnswer?.();}});
     const button="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40";
@@ -52,7 +54,7 @@ export function AgentRunControls({thread,busy,act,onFocusNode,draft,afterAnswer,
     return <>
             {latest ? <div className="flex flex-wrap items-center gap-1 rounded-lg py-1 text-xs leading-5" style={{color:theme.node.muted,borderColor:theme.node.stroke}}>{["queued","running","waiting_tasks"].includes(latest.status) ? <Spin size="small" className="mr-2"/> : null}<span>{latest.compactOnly && latest.status==="running"?"正在压缩":latest.status === "running" && lastItem?.detail?.streaming ? "正在输出" : statuses[latest.status]}</span>
                 <span className="min-w-0 truncate" title={latest.model}>· {latest.model}</span>
-                <span>· {latest.decisionCount} 次模型调用 · {latest.tokenCount.toLocaleString("zh-CN")} token</span>{latest.errorMessage && !hasRejectionMessage ? <p className="mt-2">{latest.errorMessage}</p> : null}</div> : null}
+                <span>· {latest.decisionCount} 次模型调用 · {latest.tokenCount.toLocaleString("zh-CN")} token</span>{latest.errorMessage && !hasRejectionMessage ? <p className="mt-2">{latest.errorMessage}{latest.error==="INSUFFICIENT_BALANCE" && <a {...rechargeLink} target="_blank" rel="noopener noreferrer" className="ml-1 underline">前往充值</a>}</p> : null}</div> : null}
             {latest && <div className="flex flex-wrap items-center gap-2">
                 <RunUsage run={latest} items={thread.items}/>
                 {!active && !latest.compactOnly && latest.status==="completed" && <button type="button" className={button} disabled={busy}

@@ -1,3 +1,4 @@
+import { CopyErrorButton } from "@/components/copy-error-button";
 import { Globe } from "lucide-react";
 import { previewUrlFor } from "@/services/image-storage";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -29,6 +30,7 @@ export function PanoramaNode({ node, inputs, open }: { node: CanvasNodeData; inp
         })}
         {(error || pending > 0) && <div role="status" className="absolute inset-x-0 bottom-0 bg-background/90 px-3 py-1 text-xs text-foreground">
             {pending ? `生成中 · ${outputs.length - pending}/${outputs.length}` : error?.errorDetails || "全景生成失败"}
+            {!pending && error && <CopyErrorButton node={node} slot={error} />}
         </div>}
     </div>;
 }

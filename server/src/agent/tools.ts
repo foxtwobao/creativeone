@@ -68,6 +68,8 @@ export const toolSchemas = {
     wait_for_tasks:z.object({ taskIds:z.array(z.uuid()).min(1) }).strict(),
     request_user_input:z.object({questions:z.array(z.object({id:z.string().min(1),question:z.string().min(1),options:optionalToolParam(z.array(z.object({label:z.string().min(1),description:optionalToolParam(z.string())}).strict()))}).strict()).min(1).refine(questions=>new Set(questions.map(question=>question.id)).size===questions.length,"问题 ID 不能重复")}).strict(),
 };
+const creationStateSchema=creativeStateSchema.omit({referenceNodeIds:true,approvedNodeIds:true});
+export const toolInputSchema=(name:keyof typeof toolSchemas,creation:boolean)=>creation&&name==="set_agent_state"?creationStateSchema:toolSchemas[name];
 const creationTools=new Set(["request_user_input","update_plan","get_model_capabilities","prompts_search","assets_list","assets_add",
     "workbench_image_get_config","workbench_video_get_config","workbench_image_generate","workbench_video_generate","workbench_audio_generate",
     "read_creation_images","wait_for_tasks","read_task_results","read_agent_state","set_agent_state"]);
@@ -93,14 +95,24 @@ function toolIssues(issues:z.ZodIssue[],path:PropertyKey[]=[]):z.ZodIssue[] {
         ? toolIssues([...issue.errors].sort((a,b)=>unknownFields(a)-unknownFields(b)||a.length-b.length)[0],[...path,...issue.path])
         : [{...issue,path:[...path,...issue.path]}]);
 }
-export function toolArgumentErrors(calls:Array<{toolCallId:string;toolName:string;input:unknown;argumentsError?:string}>) {
+export function toolArgumentErrors(calls:Array<{toolCallId:string;toolName:string;input:unknown;argumentsError?:string}>,creation=false) {
     return calls.flatMap(call => {
         if(call.argumentsError)return [{callId:call.toolCallId,toolName:call.toolName,problems:[{field:"arguments",message:"不是合法的 JSON 对象，请检查字符串双引号、逗号和括号。"}],hint:call.argumentsError}];
-        const schema=Object.hasOwn(toolSchemas,call.toolName) ? toolSchemas[call.toolName as keyof typeof toolSchemas] : undefined;
+        const schema=Object.hasOwn(toolSchemas,call.toolName) ? toolInputSchema(call.toolName as keyof typeof toolSchemas,creation) : undefined;
         const parsed=schema?.safeParse(call.input);
-        if (parsed?.success) return [];
+        if (parsed?.success) {
+            if(call.toolName==="set_agent_state"){
+                const problems=["referenceNodeIds","approvedNodeIds"].flatMap(field=>((parsed.data as any)[field]||[]).flatMap((id:string,index:number)=>
+                    /^(image|video|audio):|^\/api\/files\//.test(id)?[{field:`${field}.${index}`,message:"请填写从画布读取的节点 ID，不要填写文件标识或素材地址。"}]:[]));
+                if(problems.length)return [{callId:call.toolCallId,toolName:call.toolName,problems}];
+            }
+            return [];
+        }
         const problems=parsed && !parsed.success ? toolIssues(parsed.error.issues).flatMap(issue => issue.code === "unrecognized_keys" ? issue.keys.map(key => ({field:[...issue.path,key].join("."),message:`工具不支持字段 ${key}`})) : [{field:issue.path.join("."),message:issue.code === "invalid_value" ? `只支持以下取值：${issue.values.map(String).join("、")}` : issue.code === "invalid_type" ? `应为${({boolean:"布尔值（true 或 false）",string:"字符串",number:"数字",array:"数组",object:"对象"} as Record<string,string>)[issue.expected] || issue.expected}，请按工具定义填写` : issue.message}]) : [{field:"tool",message:"工具未登记"}];
-        return [{callId:call.toolCallId,toolName:call.toolName,problems,...(argumentHints[call.toolName] ? {hint:argumentHints[call.toolName]} : {})}];
+        const hint=creation && call.toolName==="set_agent_state" ? "创作对话没有画布节点，请省略 referenceNodeIds 和 approvedNodeIds。参考图 URL 填入生成工具的 references，任务 ID 只用于查询或等待任务。"
+            : call.toolName==="request_user_input" ? 'options 使用对象数组，例如 [{"label":"继续","description":null}]，没有选项填 null。'
+            : call.toolName==="create_attachment_nodes" ? "只传 attachmentNumbers 数组，序号从 1 开始。" : argumentHints[call.toolName];
+        return [{callId:call.toolCallId,toolName:call.toolName,problems,...(hint ? {hint} : {})}];
     });
 }
 export async function recordToolArgumentFailure(client:Client,run:Run,step:any,errors=toolArgumentErrors(step.decision.calls)) {
@@ -149,6 +161,16 @@ const textGenerationModel=(run:Run,model:string,agentConfig:AgentConfig)=>{
     const saved=run.model_config.limits.verifiedModels.find((entry:{model:string;imageInput:boolean})=>entry.model===model),current=agentConfig?.verifiedModels.find(entry=>entry.model===model);
     return saved&&current ? {imageInput:saved.imageInput&&current.imageInput} : undefined;
 };
+export async function generationModels(client:Client,run:Run,config:AgentConfig){
+    const models:Record<string,string[]>={image:[],video:[],audio:[],text:[]};
+    const channels=await client.query("SELECT capability,models,model_capabilities FROM channels WHERE enabled ORDER BY capability,id");
+    for(const {capability,models:names,model_capabilities} of channels.rows)for(const model of names){
+        if(!model_capabilities[model]?.agentEnabled || !models[capability])continue;
+        if(capability==="text" ? !textGenerationModel(run,model,config) : !mediaModelAllowed(run,config,model))continue;
+        if(!models[capability].includes(model))models[capability].push(model);
+    }
+    return models;
+}
 async function referenceFiles(client:Client,userId:string,nodes:any[]) {
     const refs = { images:[] as string[],videos:[] as string[],audios:[] as string[] };
     for (const node of nodes) {
@@ -211,7 +233,7 @@ export async function executeTool(client:Client,run:Run,call:any,external:{ grou
     const currentConfig=await readAgentConfig(client);if(!currentConfig.enabled)throw new HttpError(503,"AGENT_DISABLED");
     const name=call.toolName as keyof typeof toolSchemas;
     if (!Object.hasOwn(toolSchemas,name) || !toolAllowed(name,!!run.model_config.creationSessionId)) throw new HttpError(400,"AGENT_INVALID_TOOL");
-    const input:any=toolSchemas[name].parse(call.input);
+    const input:any=toolInputSchema(name,!!run.model_config.creationSessionId).parse(call.input);
     const limits=run.model_config.limits;
     const project=await findCanvasProject(run.user_id,run.project_id,client,true);
     await assertSources(run,project);
@@ -252,10 +274,10 @@ export async function executeTool(client:Client,run:Run,call:any,external:{ grou
         return {nodes:nodes.map(node=>publicNode(node)),createdNodeIds:nodes.filter(node=>!reused.includes(node.id)).map(node=>publicNode(node).id),reusedNodeIds:nodes.filter(node=>reused.includes(node.id)).map(node=>publicNode(node).id)};
     }
     if (name === "read_skill_file") return readSkillFile(run,input.skillId,input.path);
-    if (name === "read_agent_state") return readCreativeState(client,run.thread_id);
+    if (name === "read_agent_state") return await readCreativeState(client,run.thread_id) ?? {state:null};
     if (name === "set_agent_state") return saveCreativeState(client,run,input);
     if (name === "read_canvas" || name === "canvas_export_snapshot") return { title:project.title,viewport:project.viewport,agentCapabilities:{model:run.model_config.model,imageInput:Boolean(run.model_config.imageInput)},selectedNodeIds:run.input.selectedNodeIds,nodes:project.nodes.map((node:any) => ({...publicNode(node),position:node.position,width:node.width,height:node.height})),connections:project.connections.map((edge:any) => ({id:edge.entityId || edge.id,fromNodeId:publicNode(getNode(project,edge.fromNodeId)).id,toNodeId:publicNode(getNode(project,edge.toNodeId)).id})) };
-    if (name === "find_nodes") return project.nodes.filter((node:any) => (!input.type || node.type === input.type) && (!input.query || `${node.title}\n${node.metadata?.content || ""}\n${node.metadata?.prompt || ""}`.includes(input.query))).map((node:any) => publicNode(node));
+    if (name === "find_nodes") return {nodes:project.nodes.filter((node:any) => (!input.type || node.type === input.type) && (!input.query || `${node.title}\n${node.metadata?.content || ""}\n${node.metadata?.prompt || ""}`.includes(input.query))).map((node:any) => publicNode(node))};
     if (name === "read_nodes" || name === "read_node_images") {
         const nodes=input.nodeIds.map((id:string) => getNode(project,id));
         const supported=Boolean(run.model_config.imageInput),requested=name === "read_node_images";

@@ -144,7 +144,7 @@ export default function CanvasPage() {
         !hydrated ? (
             <section className="flex min-h-[360px] items-center justify-center text-sm" style={{ color: theme.node.muted }}>{t("canvas.loading")}</section>
         ) : projects.length ? (
-            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-5">
                 {projects.map((project) => (
                     <CanvasProjectCard key={project.id} project={project} />
                 ))}
@@ -163,7 +163,7 @@ export default function CanvasPage() {
     return (
         <main className="studio-workbench">
             {libraryView ? <div className="min-h-full" style={{ background: theme.canvas.background, color: theme.node.text }}>
-                <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6 py-10">
+                <div className="flex w-full flex-col gap-8 px-4 py-8 sm:px-6 md:px-8 lg:py-10 xl:px-10">
                     <header className="flex flex-wrap items-end justify-between gap-4 max-[700px]:pl-10">
                         <div>
                             <p className="text-xs" style={{ color: theme.node.muted }}>{t("canvas.library")}</p>

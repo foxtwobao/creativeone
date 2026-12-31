@@ -1,4 +1,6 @@
 import type pg from "pg";
+import sharp from "sharp";
+import { imagePreviewBytes } from "../image-preview.js";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore, InMemoryModelsStore, type Model } from "@earendil-works/pi-ai";
 import { transaction } from "../db.js";
@@ -43,7 +45,8 @@ export async function executePiRun(owner:pg.Client,id:string,userId:string,token
     const model:Model<"openai-responses">={id:run.model_config.model,name:run.model_config.model,api:"openai-responses",provider:"creativeone",baseUrl:upstreamUrl(""),reasoning:false,input:run.model_config.imageInput?["text","image"]:["text"],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:run.model_config.limits.contextTokens+reserve,maxTokens:run.model_config.limits.outputTokens||0,compat:{supportsStrictMode:true}};
     const runtime=await ModelRuntime.create({credentials:new InMemoryCredentialStore(),modelsStore:new InMemoryModelsStore(),modelsPath:null,refreshOnCreate:false});
     runtime.registerProvider("creativeone",{api:"openai-responses",baseUrl:model.baseUrl,apiKey:"host-managed",models:[{...model}]});
-    const store=piSessionStore(userId,run.thread_id,id,token,owner.query.bind(owner),tx,{system,toolNames:tools.map(tool=>tool.name),onAppend:async(client,entries)=>{
+    const priorAttachments=new Set<string>();
+    const store=piSessionStore(userId,run.thread_id,id,token,owner.query.bind(owner),tx,{priorAttachments,system,toolNames:tools.map(tool=>tool.name),onAppend:async(client,entries)=>{
         for(const entry of entries){
             if(entry.type==="compaction"){
                 await client.query(`UPDATE agent_steps SET status='finished',request=request||jsonb_build_object('keepRecentTokens',$3::bigint),compact_before=CASE WHEN step=(
@@ -86,8 +89,23 @@ export async function executePiRun(owner:pg.Client,id:string,userId:string,token
     const last=messages.findLastIndex(message=>message.role==="assistant"),tail=messages[last];
     if(tail?.role==="assistant" && tail.stopReason==="toolUse"){
         const paired=new Set(messages.slice(last+1).flatMap(m=>m.role==="toolResult"?[m.toolCallId]:[]));
-        const invalid=validateCreativePiDecision(tail,tools);
+        const invalid=validateCreativePiDecision(tail,tools,!!run.model_config.creationSessionId);
         const current=decision?.valid && message?.responseId===tail.responseId;
+        // A source refresh can finish the step before Pi saves its tool results.
+        // Look up only missing calls from this exact response and its original turn.
+        const missing=tail.content.flatMap(part=>part.type==="toolCall"&&!paired.has(part.id)?[part.id]:[]);
+        const recovered=new Map<string,any>();
+        if(!current && missing.length && tail.responseId){
+            const entry=manager.getBranch().findLast(e=>e.type==="message"&&e.message.role==="assistant"&&e.message.responseId===tail.responseId);
+            const rows=await owner.query(`SELECT c->>'nativeId' AS native_id, r.result, p.waiting_result
+                FROM agent_pi_entries e JOIN agent_steps s ON s.run_id=e.turn_id
+                CROSS JOIN LATERAL jsonb_array_elements(s.decision->'calls') c
+                JOIN agent_tool_receipts r ON r.run_id=s.run_id AND r.call_id=c->>'toolCallId' AND r.name=c->>'toolName'
+                LEFT JOIN agent_pi_pending p ON p.run_id=r.run_id AND p.call_id=r.call_id
+                WHERE e.thread_id=$1 AND e.entry_id=$2 AND s.decision#>>'{native,responseId}'=$3
+                AND c->>'nativeId'=ANY($4::text[])`,[run.thread_id,entry?.id,tail.responseId,missing]);
+            for(const row of rows.rows)recovered.set(row.native_id,row.waiting_result??row.result);
+        }
         let blocked=false;
         for(const part of tail.content){
             if(part.type!=="toolCall")continue;
@@ -98,7 +116,14 @@ export async function executePiRun(owner:pg.Client,id:string,userId:string,token
                 continue;
             }
             let details,content,isError=false;
-            if(!call)details={cancelled:true,message:"原运行已停止，此项未执行。"};
+            if(recovered.has(part.id)){
+                details=recovered.get(part.id);
+                content=await businessTools.resultContent(details);
+                isError=!!details?.error;
+            }else if(!call){
+                details={error:"AGENT_TOOL_RESULT_UNKNOWN",message:"未找到此项的执行回执。请先核对已有成果，不要直接重复提交。"};
+                isError=true;
+            }
             else if(blocked){
                 details={error:"AGENT_TOOL_DEFERRED",message:deferredToolReason};
                 isError=true;
@@ -130,14 +155,28 @@ export async function executePiRun(owner:pg.Client,id:string,userId:string,token
     await owner.query("INSERT INTO agent_pi_inputs(id,thread_id,turn_id,content) VALUES($1,$2,$1,$3) ON CONFLICT DO NOTHING",[id,run.thread_id,JSON.stringify({type:"run_context",selectedNodeIds:run.input.selectedNodeIds,modelCapability:{model:run.model_config.model,imageInput:run.model_config.imageInput},selectedSkills:run.skills,creativeState:await readCreativeState(owner,run.thread_id)})]);
     const latestResponse=async()=>(await owner.query("SELECT kind,decision->>'valid' AS valid,decision#>>'{native,stopReason}' AS reason FROM agent_steps WHERE run_id=$1 ORDER BY step DESC LIMIT 1",[id])).rows[0];
     let host:Awaited<ReturnType<typeof createCreativeSession>>;
-    host=await createCreativeSession({cwd:process.cwd(),signature,system,runtime,model,tools,persistence:{...store,load:async()=>restored},signal,validateDecision:message=>validateCreativePiDecision(message,tools),
+    host=await createCreativeSession({cwd:process.cwd(),signature,system,runtime,model,tools,persistence:{...store,load:async()=>restored},signal,validateDecision:message=>validateCreativePiDecision(message,tools,!!run.model_config.creationSessionId),
         prepareResult:businessTools.prepareResult,
         stream:async(_model,context,options)=>{
             await read();
-            const messages=run.model_config.imageInput?context.messages:context.messages.map(message=>{
-                if((message.role!=="user" && message.role!=="toolResult") || !Array.isArray(message.content) || !message.content.some(part=>part.type==="image"))return message;
-                return {...message,content:message.content.map(part=>part.type==="image"?{type:"text" as const,text:"当前模型不支持读取此前图片，文件仍保留。"}:part)};
-            });
+            const messages=[];
+            for(const message of context.messages){
+                if(message.role==="assistant" || !Array.isArray(message.content)){messages.push(message);continue;}
+                const content=[];
+                for(const part of message.content){
+                    // Earlier reads keep their file receipt. Only an explicit read in this turn sends the original again.
+                    if(part.type==="image" && message.role==="toolResult" && message.toolName==="read_creation_images"
+                        && priorAttachments.has(`read:${message.toolCallId}:${message.timestamp}`))continue;
+                    // Project old tool shapes for the provider without editing stored Pi entries.
+                    if(message.role==="toolResult" && part.type==="text" && message.toolName==="read_agent_state" && part.text==="null"){
+                        content.push({...part,text:JSON.stringify({state:null})});
+                    }else if(message.role==="toolResult" && part.type==="text" && message.toolName==="find_nodes" && Array.isArray(message.details)){
+                        content.push({...part,text:JSON.stringify({nodes:message.details})});
+                    }else if(part.type==="image" && !run.model_config.imageInput)content.push({type:"text" as const,text:"当前模型不支持读取此前图片，文件仍保留。"});
+                    else content.push(part);
+                }
+                messages.push({...message,content});
+            }
             if(summary)summaryStarted=true;
             return requestPiModel(owner,run,token,signal,model,{...context,messages},summary?"compaction":"decision",options);
         },
@@ -150,6 +189,33 @@ export async function executePiRun(owner:pg.Client,id:string,userId:string,token
             maintenance=!summary&&step?.reason==="toolUse"&&(usage?.tokens??0)>=run.model_config.limits.contextTokens;return maintenance||eventsPending;
         },
     });
+    if(run.model_config.imageInput && priorAttachments.size){
+        // Use the original event identity before Pi converts custom messages to user messages.
+        const agent=host.session.agent,transform=agent.transformContext,previews=new Map<string,string>();
+        agent.transformContext=async(messages,signal)=>{
+            const context=transform?await transform(messages,signal):messages;
+            const projected=[];
+            for(const message of context){
+                const eventId=message.role==="custom" && (message.details as any)?.eventId;
+                if(message.role!=="custom" || !priorAttachments.has(eventId) || !Array.isArray(message.content)){projected.push(message);continue;}
+                const content=[];
+                for(const [index,part] of message.content.entries()){
+                    if(part.type!=="image"){content.push(part);continue;}
+                    signal?.throwIfAborted();
+                    const key=`${eventId}:${index}`;
+                    let data=previews.get(key);
+                    if(data===undefined){
+                        const preview=await imagePreviewBytes(sharp(Buffer.from(part.data,"base64"),{animated:true})).catch(()=>undefined);
+                        data=preview?.toString("base64")||"";
+                        previews.set(key,data);
+                    }
+                    content.push(data?{type:"image" as const,mimeType:"image/webp",data}:part);
+                }
+                projected.push({...message,content});
+            }
+            return projected;
+        };
+    }
     try{
         const deliver=async(checkHistory=true)=>{
             const messages=[];

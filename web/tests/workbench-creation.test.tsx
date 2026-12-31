@@ -1,6 +1,8 @@
 import type { AgentThread } from "../src/services/api/server-agent";
 import { creationGroups, creationTurns, imageHistory, resolveImageEdit } from "../src/pages/home/creation-turns";
 import type { CreationEntry } from "../src/services/api/creation-sessions";
+import { refreshCreationFeed } from "../src/services/api/creation-sessions";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { CreationResults } from "@/components/creation-results";
 import { expect, test } from "bun:test";
@@ -9,6 +11,30 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ModelPrice } from "../../shared/account-pricing";
 import { CreationPrice } from "@/components/creation-price";
 import { removeReferenceMention } from "@/pages/home/creation-fields";
+
+test("助手提交后丢弃尚未返回的首次会话查询，迟到的排队状态不覆盖补充问题", async () => {
+    const client = new QueryClient();
+    const queryKey = ["creation-feed","user","session"];
+    const first = Promise.withResolvers<string>();
+    let initial: AbortSignal | undefined;
+    const observer = new QueryObserver(client, { queryKey, queryFn: ({signal}) => {
+        if (initial) return "waiting_input";
+        initial = signal;
+        return first.promise;
+    } });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+        const refresh = refreshCreationFeed(client,queryKey);
+        expect(initial?.aborted).toBe(true);
+        await refresh;
+        first.resolve("queued");
+        await first.promise;
+        expect(client.getQueryData(queryKey)).toBe("waiting_input");
+    } finally {
+        unsubscribe();
+        client.clear();
+    }
+});
 
 test("创作时间线按对话和轮次保留最新计划，任务回填只替代原生成回执", () => {
     const item = (itemId: string, text: string, result: object) => ({

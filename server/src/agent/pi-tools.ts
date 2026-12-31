@@ -9,11 +9,11 @@ type CreativeCall={toolCallId:string;toolName:string;input:unknown;argumentsErro
 export function creativePiInput(call:CreativeCall,tools:ToolDefinition<any>[]) {
     return piReadOnlyTools.has(call.toolName)?validateToolCall(tools,{type:"toolCall",id:call.toolCallId,name:call.toolName,arguments:call.input as any,argumentsError:call.argumentsError}):call.input;
 }
-export function creativePiArgumentErrors(calls:CreativeCall[],tools:ToolDefinition<any>[]) {
+export function creativePiArgumentErrors(calls:CreativeCall[],tools:ToolDefinition<any>[],creation=false) {
     return calls.flatMap(call=>{
         if(!tools.some(tool=>tool.name===call.toolName))return [{callId:call.toolCallId,toolName:call.toolName,problems:[{field:"tool",message:"当前会话不可使用此工具"}]}];
-        try{return toolArgumentErrors([{...call,input:creativePiInput(call,tools)}]);}
-        catch(error){const errors=toolArgumentErrors([call]);return errors.length?errors:[{callId:call.toolCallId,toolName:call.toolName,problems:[{field:"arguments",message:error instanceof Error?error.message:String(error)}]}];}
+        try{return toolArgumentErrors([{...call,input:creativePiInput(call,tools)}],creation);}
+        catch(error){const errors=toolArgumentErrors([call],creation);return errors.length?errors:[{callId:call.toolCallId,toolName:call.toolName,problems:[{field:"arguments",message:error instanceof Error?error.message:String(error)}]}];}
     });
 }
 
@@ -29,10 +29,10 @@ export function creativePiTools(execute:(call:{toolCallId:string;toolName:string
         execute:(id,input,signal)=>execute({toolCallId:id,toolName:name,input},signal),
     }));
 }
-export function validateCreativePiDecision(message:AgentMessage,tools:ToolDefinition<any>[]){
+export function validateCreativePiDecision(message:AgentMessage,tools:ToolDefinition<any>[],creation=false){
     if(message.role!=="assistant")return;
     const calls=message.content.filter(part=>part.type==="toolCall").map(part=>({toolCallId:part.id,toolName:part.name,input:part.arguments,argumentsError:part.argumentsError}));
     if(new Set(calls.map(call=>call.toolCallId)).size!==calls.length)return "工具调用 ID 重复，本次决定全部未执行，请重新规划。";
-    const errors=creativePiArgumentErrors(calls,tools);
+    const errors=creativePiArgumentErrors(calls,tools,creation);
     if(errors.length)return `本次决定全部未执行，请依据同一份工具定义修正参数：${JSON.stringify(errors)}`;
 }

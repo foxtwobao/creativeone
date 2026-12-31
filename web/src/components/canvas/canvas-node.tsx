@@ -1,3 +1,4 @@
+import { CopyErrorButton } from "@/components/copy-error-button";
 import { DOCUMENT_NODE } from "../../../../shared/director";
 import { PANORAMA_NODE } from "./nodes/panorama";
 import { DIRECTOR_NODE } from "./director-desk/node";
@@ -512,7 +513,8 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     const { t } = useTranslation();
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+            <div className="thin-scrollbar max-h-24 overflow-auto text-xs leading-5 text-destructive [overflow-wrap:anywhere]">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+            <CopyErrorButton node={node} />
             <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
@@ -583,7 +585,7 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                         {content}
                     </div>
                 ) : primaryText ? (
-                    <TextSlotStatus text={primaryText} onRetry={() => onRetryBatchImage?.(primaryText.id)} />
+                    <TextSlotStatus node={node} text={primaryText} onRetry={() => onRetryBatchImage?.(primaryText.id)} />
                 ) : (
                     <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>
                         {t("canvas.node.editText")}
@@ -653,20 +655,20 @@ function ExpandedTextCard({ node, text, index, onSetPrimary, onRetry }: { node: 
                     </button>
                 </>
             ) : (
-                <TextSlotStatus text={text} onRetry={onRetry} />
+                <TextSlotStatus node={node} text={text} onRetry={onRetry} />
             )}
         </div>
     );
 }
 
-function TextSlotStatus({ text, onRetry }: { text: CanvasNodeText; onRetry: () => void }) {
+function TextSlotStatus({ node, text, onRetry }: { node: CanvasNodeData; text: CanvasNodeText; onRetry: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const failed = text.status === "error";
     const loading = text.status === "loading";
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{text.errorDetails || t("canvas.node.failed")}</span> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">{t("apiErrors.noContent")}</span>}
+            {failed ? <><span className="thin-scrollbar max-h-24 overflow-auto text-xs leading-5 [overflow-wrap:anywhere]">{text.errorDetails || node.metadata?.errorDetails || t("canvas.node.failed")}</span><CopyErrorButton node={node} slot={text} /></> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">{t("apiErrors.noContent")}</span>}
             {failed ? <button type="button" className="rounded px-2 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/10" onClick={(event) => (event.stopPropagation(), onRetry())}>重新生成</button> : null}
             {loading ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
         </div>
@@ -798,7 +800,7 @@ function ImageContent({
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : (
-                    <ImageSlotStatus image={primaryImage} />
+                    <ImageSlotStatus node={node} image={primaryImage} />
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
@@ -879,7 +881,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus node={node} image={image} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -917,13 +919,13 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
     );
 }
 
-function ImageSlotStatus({ image }: { image?: CanvasNodeImage }) {
+function ImageSlotStatus({ node, image }: { node: CanvasNodeData; image?: CanvasNodeImage }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const failed = image?.status === "error";
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{image.errorDetails || t("canvas.node.failed")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
+            {failed ? <><span className="thin-scrollbar max-h-24 overflow-auto text-xs leading-5 [overflow-wrap:anywhere]">{image.errorDetails || node.metadata?.errorDetails || t("canvas.node.failed")}</span><CopyErrorButton node={node} slot={image} /></> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
             {!failed ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
         </div>
     );

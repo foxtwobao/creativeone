@@ -1,3 +1,4 @@
+import { CopyErrorButton } from "@/components/copy-error-button";
 // Adapted from Infinite Canvas v1.0.0 CreateEntry (MIT). Tasks remain owned by the cloud account.
 import { useLayoutEffect, useRef, useState } from "react";
 import { App, Image, Modal } from "antd";
@@ -133,7 +134,7 @@ function RegenerateDialog({items,submit,close}:{items:CreationEntry[];submit:Reg
 }
 
 export function CreationFeed({ regenerate, thread, turns, pending, reuse, reference, refresh, locked }: {
-    regenerate: Regenerate; thread?: AgentThread; turns: CreationEntry[][]; pending?: SendingTurn; reuse: (entry: CreationEntry) => void;
+    regenerate: Regenerate; thread?: AgentThread; turns: CreationEntry[][]; pending?: SendingTurn; reuse: (entry: CreationEntry, count?: number) => void;
     reference: (image: ReferenceImage) => void; refresh: () => Promise<void>; locked: boolean;
 }) {
     const [repeat,setRepeat]=useState<CreationEntry[]>();
@@ -180,14 +181,15 @@ export function CreationFeed({ regenerate, thread, turns, pending, reuse, refere
                     <time>{new Date(entry.created_at).toLocaleString("zh-CN",{hour12:false})}</time>
                     <span className="max-w-full truncate">{entry.model}</span>
                     {summary.map(item => <span key={item.key}>{item.children}</span>)}
-                    <button className={action} disabled={locked} onClick={() => reuse(entry)}><RotateCcw size={13}/>复用提示词</button>
+                    <button className={action} disabled={locked} onClick={() => reuse(entry, items.length)}><RotateCcw size={13}/>复用提示词</button>
                     {!active && !items.some(item=>item.status==="unknown") && <button className={action} disabled={locked || !!thread?.activeRunId}
                         onClick={()=>setRepeat(items)}><RefreshCw size={13}/>重新生成</button>}
                 </div>
-                <div className={kind === "audio" ? "grid gap-3" : kind === "video" ? "grid max-w-[480px] gap-3" :
-                    items.length >= 4 ? "grid max-w-[920px] grid-cols-2 gap-2 @3xl:grid-cols-3 @4xl:grid-cols-4" :
-                    items.length === 3 ? "grid max-w-[680px] grid-cols-2 gap-2 @2xl:grid-cols-3" :
-                    items.length === 2 ? "grid max-w-[440px] grid-cols-2 gap-2" : "grid max-w-[220px]"}>
+                <div className={kind === "audio" ? "grid max-w-[560px] gap-3" : kind === "video" ? "grid max-w-[640px] gap-3" :
+                    items.length >= 5 ? "grid grid-cols-2 gap-2 @2xl:grid-cols-3 @4xl:grid-cols-4 @6xl:grid-cols-5" :
+                    items.length === 4 ? "grid max-w-[1080px] grid-cols-2 gap-2 @2xl:grid-cols-3 @4xl:grid-cols-4" :
+                    items.length === 3 ? "grid max-w-[800px] grid-cols-2 gap-2 @2xl:grid-cols-3" :
+                    items.length === 2 ? "grid max-w-[540px] grid-cols-2 gap-2" : "grid max-w-[280px]"}>
                     {items.map(item => {
                         if (kind === "audio") {
                             const work = mergeWorks(assets, [item]).find(value => value.task?.id === item.id);
@@ -200,6 +202,7 @@ export function CreationFeed({ regenerate, thread, turns, pending, reuse, refere
                                 {["pending","running"].includes(item.status) && <LoaderCircle className="animate-spin" size={18}/>}
                                 <span>{taskLabels[item.status] || item.status}</span>
                                 {item.error_message && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.error_message}</p>}
+                                {item.error_message && <CopyErrorButton task={item} />}
                                 {item.status === "failed" && <button className={action} disabled={locked} onClick={() => reuse(item)}>修改后重试</button>}
                                 {item.status === "unknown" && <RecoverTask item={item} refresh={refresh}/>}
                             </div>;

@@ -291,7 +291,7 @@ export default function AssetsPage() {
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
-            <main className="relative min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-6"
+            <main className="relative min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-6 md:px-8 xl:px-10"
                 onDragOver={e=>{if(!taskView && e.dataTransfer.types.includes("Files")){e.preventDefault();setDragging(!importing.current);}}}
                 onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);}}
                 onDrop={e=>{if(taskView)return;e.preventDefault();setDragging(false);void importMedia(Array.from(e.dataTransfer.files));}}>
@@ -302,7 +302,7 @@ export default function AssetsPage() {
                         <p className="mt-3 text-sm text-stone-500 dark:text-stone-400">收藏与生成结果随时取用，生成进度在任务中查看。</p>
                     </div>
 
-                    <div className="mx-auto mt-6 max-w-6xl">
+                    <div className="mt-6 w-full">
                         <Tabs activeKey={taskView ? "tasks" : "works"} onChange={(key) => { setPage(1); setSearchParams((params) => { const next = new URLSearchParams(params); if (key === "tasks") next.set("view", "tasks"); else next.delete("view"); return next; }); }} items={[{ key: "works", label: "我的作品" }, { key: "tasks", label: `生成任务${processingCount ? ` · ${processingCount} 进行中` : ""}` }]} />
                     </div>
 
@@ -325,7 +325,7 @@ export default function AssetsPage() {
                         />
                     </div>
 
-                    <div className="mx-auto mt-6 grid max-w-6xl gap-3 text-left">
+                    <div className="mt-6 grid w-full gap-3 text-left">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                             <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
                                 <div className="text-xs font-medium text-stone-500 dark:text-stone-400">{t("assets.type")}</div>
@@ -382,7 +382,7 @@ export default function AssetsPage() {
                     </div>
                 </div>
 
-                <div className="mx-auto flex max-w-7xl flex-col gap-5">
+                <div className="flex w-full flex-col gap-5">
                     {!taskView && <div className="my-3 text-xs text-muted-foreground" role="status">
                         <p className="truncate">{progress || "可拖入图片、视频和音频，重复文件保留原位置。"}</p>
                         {!!failures.length && <div className="mt-2 rounded-xl border border-border px-3 py-2">
@@ -403,7 +403,7 @@ export default function AssetsPage() {
                         <Button danger disabled={!selectedWorks.length||tasksLoading} onClick={()=>removeSelection(selectedWorks)}>移除所选（{selectedWorks.length}）</Button>
                     </div>}
                     {taskError ? <Alert type="warning" title="生成任务暂时无法更新" description={taskError} /> : null}
-                    <div className={taskView ? "flex flex-col gap-3" : "grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"} onPlayCapture={onPlay}>
+                    <div className={taskView ? "flex flex-col gap-3" : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,216px),1fr))] gap-3"} onPlayCapture={onPlay}>
                         {visibleAssets.map((work) => {
                             const card=work.kind === "audio" ? <AudioWorkCard key={work.id} work={work} onRefresh={loadTasks} onCanvas={setCanvasWork} /> : work.task ? (
                             <TaskCard key={`${taskView}:${work.id}`} compact={taskView} work={work} onRefresh={loadTasks} onRemove={() => removeWork(work)} onEdit={openEdit} onCanvas={() => setCanvasWork(work)} />

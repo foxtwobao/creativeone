@@ -10,7 +10,7 @@ import { findCanvasProject } from "../business.js";
 import { readModelPricing } from "../account-pricing.js";
 import { readAgentConfig } from "./config.js";
 import { creativePiTools,creativePiArgumentErrors,piReadOnlyTools } from "./pi-tools.js";
-import { executeTool,refreshSources,ToolParameterError } from "./tools.js";
+import { executeTool,refreshSources,generationModels,ToolParameterError } from "./tools.js";
 import { lockRun,saveReceipt,setState,type Run,type Client } from "./state.js";
 
 export const toolFailure=(message:Extract<AgentMessage,{role:"toolResult"}>,error="AGENT_TOOL_FAILED")=>({
@@ -39,7 +39,7 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
         message:call.argumentsError
             ? "工具参数不是合法的 JSON 对象，本次决定未执行；请检查字符串双引号、逗号和括号。"
             : "本次决定未执行，请根据字段问题修正。",
-        details:creativePiArgumentErrors(calls,tools).find(error=>error.callId===call.toolCallId)
+        details:creativePiArgumentErrors(calls,tools,!!initial.model_config.creationSessionId).find(error=>error.callId===call.toolCallId)
             || {message:"同一决定含无效参数，当前调用也未执行。"},
     });
     async function resultContent(result:any){
@@ -89,16 +89,26 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
             const code=error instanceof HttpError?error.code:"AGENT_TOOL_FAILED";
             if(["AGENT_EXECUTION_CHANGED","AGENT_STORAGE_VERSION","AGENT_OPERATION_CONFLICT"].includes(code))throw error;
             if(["AGENT_SOURCE_CHANGED","PROJECT_REVISION_CONFLICT","CANVAS_NODE_NOT_FOUND","AGENT_CONFIRMATION_CHANGED","AGENT_CANVAS_NOT_READ"].includes(code)){
-                await tx(async client=>{
+                result=await tx(async client=>{
                     run=await lockRun(client,id,userId,token);
-                    await refreshSources(client,run,await findCanvasProject(userId,run.project_id,client,true),true);
+                    const project=await findCanvasProject(userId,run.project_id,client,true);
+                    const confirmed=run.wait?.approved && run.wait.callId===call.toolCallId;
+                    const changed=String(project.content_revision)!==String(run.revision);
+                    if(!await refreshSources(client,run,project,code!=="CANVAS_NODE_NOT_FOUND"||confirmed||changed)){
+                        const invalid={error:code,message:"未找到指定节点。请用 read_canvas 核对当前节点 ID，不能使用文件标识或任务 ID。"};
+                        await saveReceipt(client,run,call,invalid,Math.round(performance.now()-started));
+                        return invalid;
+                    }
                     await setState(client,run,"queued");
+                    return (await client.query("SELECT result FROM agent_tool_receipts WHERE run_id=$1 AND call_id=$2",[id,call.toolCallId])).rows[0].result;
                 });
-                result={error:code,message:"来源已同步，当前旧决定未执行，请基于新的业务事件重新规划。"};
             }else{
+                const choices=["AGENT_MODEL_UNAVAILABLE","MODEL_NOT_ALLOWED"].includes(code) ? await generationModels(owner,run,await readAgentConfig(owner)) : undefined;
                 result={
                     error:code,
-                    message:error instanceof ToolParameterError?error.explanation
+                    ...(choices ? {models:choices} : {}),
+                    message:choices ? "该模型不能用于此次生成，请从 models 中按任务类型选择可用模型。不要直接沿用助手推理模型。"
+                        : error instanceof ToolParameterError?error.explanation
                         : modelErrorMessage(code,error instanceof HttpError?error.upstreamError:undefined)||`工具执行未完成（${code}）。`,
                 };
                 await tx(async client=>{
@@ -122,5 +132,5 @@ export function createCreativeToolset(owner:pg.Client,initial:Run,token:string,s
         message.content=[{type:"text",text:JSON.stringify(receipt)}];
         message.details={receipt,sdkError};
     }
-    return {tools,execute,canonicalCall,argumentReceipt,prepareResult};
+    return {tools,execute,canonicalCall,argumentReceipt,prepareResult,resultContent};
 }

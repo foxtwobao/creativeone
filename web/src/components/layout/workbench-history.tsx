@@ -45,7 +45,7 @@ export function WorkbenchHistory({ section, onSelect }: { section?: "create" | "
     const sorted = useMemo(() => [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [projects]);
     const deleted = useCanvasStore(state => state.deletedProjects);
     const threads = history.data?.threads.filter(thread => !deleted.some(project => project.id === thread.projectId));
-    const list = section ? "grid gap-1 sm:grid-cols-2" : "max-h-48 overflow-y-auto";
+    const list = section ? "grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-3" : "max-h-48 overflow-y-auto";
     return <div className={section ? "rounded-2xl border border-border bg-background p-4" : "mt-5 space-y-4 px-1"}>
         {section !== "canvas" && <section>
             <div className="mb-1 flex items-center gap-2 pl-2 text-xs font-medium text-muted-foreground">

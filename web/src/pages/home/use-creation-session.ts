@@ -8,7 +8,7 @@ import { fetchTaskStatuses } from "@/services/api/tasks";
 import { CloudError } from "@/services/api/cloud";
 import { useServerAgentStore } from "@/stores/canvas/use-server-agent-store";
 import { listenAgentThread, mergeAgentEvent, mergeAgentSnapshot, submitAgentRun, type AgentAttachment, type AgentThread } from "@/services/api/server-agent";
-import { fetchCreationEntries, prepareAssistant, regenerateEntry, type CreationEntry } from "@/services/api/creation-sessions";
+import { fetchCreationEntries, prepareAssistant, refreshCreationFeed, regenerateEntry, type CreationEntry } from "@/services/api/creation-sessions";
 import { VIDEO_POLL_INTERVAL_MS } from "../../../../shared/video-tasks";
 import { modelOptionName } from "@/stores/use-config-store";
 import type { CreationFields, MediaControls } from "./creation-fields";
@@ -104,13 +104,14 @@ export function useCreationSession(fields: CreationFields) {
             if(error instanceof CloudError && [400,403,404,409].includes(error.status))state.hold(threadId,null);
             throw error;
         }finally{
-            await Promise.all([client.invalidateQueries({queryKey:key(sessionId)}),client.invalidateQueries({queryKey:["creation-sessions",user]})]);
+            await refreshSession(sessionId);
         }
     };
-    const refreshMedia = async (sessionId:string) => {
-        await client.cancelQueries({ queryKey: key(sessionId) });
-        await Promise.all([key(sessionId), ["creation-sessions",user], ["works"]].map(queryKey=>client.invalidateQueries({queryKey})));
-    };
+    const refreshSession = (sessionId:string) => Promise.all([
+        refreshCreationFeed(client,key(sessionId)),
+        client.invalidateQueries({queryKey:["creation-sessions",user]}),
+    ]);
+    const refreshMedia = (sessionId:string) => Promise.all([refreshSession(sessionId),client.invalidateQueries({queryKey:["works"]})]);
     const regenerate = async (items:CreationEntry[],turnId:string) => {
         if(!session || pending)throw new Error("请等待当前操作完成");
         const {prompt,model}=items[0];

@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { ModelMessage } from "ai";
-import { db } from "../db.js";
+import { transaction } from "../db.js";
 import { applyCanvasCommand } from "../business.js";
 import { modelErrorMessage } from "../model-errors.js";
 import { HttpError } from "../http.js";
@@ -69,9 +69,17 @@ const publicWait=(run:any)=>{
     if(run.wait?.type === "media")return {...run.wait,mediaModels:run.model_config.limits.verifiedMediaModels};
     return run.wait;
 };
-export const publicRun = (run: any) => ({ id:run.id,threadId:run.thread_id,status:run.status,wait:publicWait(run),waitVersion:run.wait_version,error:run.error,errorMessage:modelErrorMessage(run.error),skills:Object.entries(run.skills || {}).map(([id,skill]:[string,any]) => ({id,title:skill.title,version:skill.version})),submissionId:run.submission_id,goal:run.input.goal,compactOnly:!!run.input.compactAfter,effort:run.input.effort,model:run.model_config.model,decisionCount:run.decision_count,tokenCount:Number(run.token_count),contextUsage:run.pi_context_usage,createdAt:run.created_at,updatedAt:run.updated_at });
+export const publicRun = (run: any) => ({ id:run.id,threadId:run.thread_id,status:run.status,wait:publicWait(run),waitVersion:run.wait_version,error:run.error,errorMessage:run.has_succeeded_task ? `本轮已有任务生成成功，请先查看作品，避免重复提交。助手后续推理未完成。${modelErrorMessage(run.error)||""}` : modelErrorMessage(run.error),skills:Object.entries(run.skills || {}).map(([id,skill]:[string,any]) => ({id,title:skill.title,version:skill.version})),submissionId:run.submission_id,goal:run.input.goal,compactOnly:!!run.input.compactAfter,effort:run.input.effort,model:run.model_config.model,decisionCount:run.decision_count,tokenCount:Number(run.token_count),contextUsage:run.pi_context_usage,createdAt:run.created_at,updatedAt:run.updated_at });
 export async function readThread(userId: string, id: string) {
-    const thread = (await db.query(`SELECT t.*,CASE WHEN h.thread_id IS NOT NULL THEN jsonb_build_object(
+    return transaction(async client => {
+        // A run can be accepted or finished between reading the thread and its turns.
+        await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        return readThreadSnapshot(client,userId,id);
+    });
+}
+
+async function readThreadSnapshot(client: Client, userId: string, id: string) {
+    const thread = (await client.query(`SELECT t.*,CASE WHEN h.thread_id IS NOT NULL THEN jsonb_build_object(
         'sessionId',CASE WHEN NOT s.archived THEN s.id END,'title',h.snapshot->'title','works',h.snapshot->'works',
         'references',jsonb_array_length(h.snapshot->'files')-(h.snapshot->>'works')::int,
         'brief',h.snapshot->'brief','plan',h.snapshot->'plan') END AS handoff
@@ -80,10 +88,14 @@ export async function readThread(userId: string, id: string) {
         LEFT JOIN creation_sessions s ON s.user_id=h.user_id AND s.id=h.session_id
         WHERE t.id=$1 AND t.user_id=$2 AND p.deleted_at IS NULL`, [id,userId])).rows[0];
     if (!thread) throw new HttpError(404,"AGENT_THREAD_NOT_FOUND");
-    const runs = (await db.query("SELECT * FROM agent_runs WHERE thread_id=$1 ORDER BY created_at,id", [id])).rows;
+    const runs = (await client.query(`SELECT r.*, CASE WHEN r.status IN ('failed','unknown') THEN EXISTS (
+        SELECT 1 FROM agent_tool_receipts a CROSS JOIN LATERAL jsonb_array_elements_text(a.result->'taskIds') task(id)
+        JOIN generation_tasks g ON g.id=task.id::uuid AND g.user_id=r.user_id AND g.status='succeeded'
+        WHERE a.run_id=r.id AND a.name IN ('submit_generation','workbench_image_generate','workbench_video_generate','workbench_audio_generate')
+    ) END AS has_succeeded_task FROM agent_runs r WHERE r.thread_id=$1 ORDER BY r.created_at,r.id`, [id])).rows;
     if (runs.some(run => run.storage_version !== AGENT_STORAGE_VERSION)) throw new HttpError(409,"AGENT_STORAGE_VERSION");
-    const items = (await db.query('SELECT thread_id AS "threadId",turn_id AS "turnId",item_id AS "itemId",role,text,CASE WHEN role=\'user\' AND detail ? \'creation\' THEN detail - \'creation\' ELSE detail END AS detail,created_at AS "createdAt" FROM agent_items WHERE thread_id=$1 ORDER BY sequence', [id])).rows;
-    const creativeState=(await db.query("SELECT state FROM agent_creative_states WHERE thread_id=$1",[id])).rows[0]?.state || null;
+    const items = (await client.query('SELECT thread_id AS "threadId",turn_id AS "turnId",item_id AS "itemId",role,text,CASE WHEN role=\'user\' AND detail ? \'creation\' THEN detail - \'creation\' ELSE detail END AS detail,created_at AS "createdAt" FROM agent_items WHERE thread_id=$1 ORDER BY sequence', [id])).rows;
+    const creativeState=(await client.query("SELECT state FROM agent_creative_states WHERE thread_id=$1",[id])).rows[0]?.state || null;
     return { id:thread.id,projectId:thread.project_id,title:thread.title,activeRunId:thread.active_run_id,creativeState,handoff:thread.handoff || undefined,runs:runs.map(publicRun),items };
 }
 

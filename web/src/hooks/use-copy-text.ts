@@ -7,7 +7,7 @@ export function useCopyText() {
     const { t } = useTranslation();
 
     return (value: string, successText = t("common.copied")) => {
-        copy(value);
-        message.success(successText);
+        void copy(value).then(ok => ok ? message.success(successText) : message.error("复制失败，请检查剪贴板权限"))
+            .catch(() => message.error("复制失败，请检查剪贴板权限"));
     };
 }
