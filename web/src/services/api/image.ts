@@ -11,7 +11,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { imageToDataUrl } from "@/services/image-storage";
 import { cloudErrorMessage } from "./error-message";
-import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
+import { isImageScale, inferMediaScale } from "@/lib/media-size";
 import { imageSettingsForModel } from "@/lib/image-settings";
 import { bananaImageBody } from "./image-adapters/banana";
 import { grokImageBody } from "./image-adapters/grok";
@@ -116,8 +116,8 @@ function resolveGeminiImageConfig(config: AiConfig) {
     const value = config.size.trim();
     const dimensions = parseImageDimensions(value);
     const ratio = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
-    const aspectRatio = value && value.toLowerCase() !== "auto" ? closestGeminiAspectRatio(ratio) : undefined;
-    const imageSize = supportsGeminiImageSize(config.model) ? resolveGeminiImageSize(config.quality, dimensions) : undefined;
+    const aspectRatio = value && !isImageScale(value) && value.toLowerCase() !== "auto" ? closestGeminiAspectRatio(ratio) : undefined;
+    const imageSize = supportsGeminiImageSize(config.model) ? (isImageScale(value) ? value.toUpperCase() : resolveGeminiImageSize(config.quality, dimensions)) : undefined;
     const image = { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) };
     return Object.keys(image).length ? { imageConfig: image } : {};
 }
@@ -138,7 +138,7 @@ function resolveGeminiImageSize(quality: string, dimensions: { width: number; he
     if (!dimensions) return undefined;
     const size = `${dimensions.width}x${dimensions.height}`;
     const scale = inferMediaScale(size);
-    if (Object.values(imageSizePresets[scale]).includes(size)) return scale.toUpperCase();
+    if (scale !== "auto") return scale.toUpperCase();
     const edge = Math.max(dimensions.width, dimensions.height);
     if (edge <= 768) return "512";
     if (edge <= 1536) return "1K";

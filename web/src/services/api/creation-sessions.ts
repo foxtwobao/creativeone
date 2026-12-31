@@ -1,3 +1,4 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { AgentThread } from "./server-agent";
 import { cloudApi } from "./cloud";
 import type { Task } from "./tasks";
@@ -23,6 +24,12 @@ export function fetchCreationSessions(signal: AbortSignal) {
 
 export function fetchCreationEntries(id: string, signal: AbortSignal) {
     return cloudApi<{ entries: CreationEntry[]; title?:string; thread?:AgentThread }>("/creation-sessions/" + encodeURIComponent(id), { signal });
+}
+
+export async function refreshCreationFeed(client: QueryClient, queryKey: QueryKey) {
+    // Invalidation alone can reuse the first request started before submission.
+    await client.cancelQueries({ queryKey });
+    await client.invalidateQueries({ queryKey });
 }
 
 export const changeCreationSessions=(change:{action:"rename";id:string;title:string}|{action:"archive";ids:string[]}) =>

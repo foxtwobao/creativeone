@@ -1,3 +1,4 @@
+import { CopyErrorButton } from "@/components/copy-error-button";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { App, Button, Descriptions, Input, Modal, Tag } from "antd";
@@ -47,6 +48,7 @@ export function AudioWorkCard({ work, onRefresh, onCanvas, onReuse, readOnly = f
             {task ? <Tag className="!m-0" color={task.status === "unknown" ? "warning" : task.status === "failed" ? "error" : work.state === "processing" ? "processing" : "default"}>{taskLabels[task.status]}</Tag> : null}
         </div>
         {task?.error_message ? <p className="!mb-0 mt-3 text-xs leading-5 text-muted-foreground">{task.error_message}</p> : null}
+        {task?.error_message && <CopyErrorButton task={task} />}
         <div className="mt-4 divide-y divide-border/60">{media.map((file, index) => <div key={file.url} className="space-y-2 py-3 first:pt-0">
             <div className="flex items-center justify-between text-xs text-muted-foreground"><span>版本 {versionNumber(file.url, index)}</span><span>{file.durationMs ? `${(file.durationMs / 1000).toFixed(1)} 秒 · ` : ""}{file.format?.toUpperCase() || file.mimeType}</span></div>
             <AudioPlayer key={file.url} url={file.url} />

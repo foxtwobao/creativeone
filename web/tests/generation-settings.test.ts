@@ -54,16 +54,27 @@ afterAll(() => {
     else Reflect.deleteProperty(globalThis, "localStorage");
 });
 
-test("GPT automatic dimensions omit size at every quality; explicit dimensions stay independent", () => {
+test("GPT scale and ratio are independent; fully automatic dimensions omit size", () => {
     const settings = images.imageSettingsForModel(config, "models::gpt-image");
-    const automatic = images.selectImageScale(settings, "auto");
+    const ratioOnly = images.selectImageScale(settings, "auto");
+    expect(ratioOnly).toBe("16:9");
+    expect(openai.openAiImageParams({ ...config, model: "gpt-image", size: ratioOnly }).size).toBe("16:9");
+    const automatic = images.selectImageRatio(images.imageSettingsForModel({ ...config, size: ratioOnly }, "models::gpt-image"), "auto");
     for (const quality of ["auto", "low", "medium", "high"]) {
         expect(openai.openAiImageParams({ ...config, model: "gpt-image", size: automatic, quality })).not.toHaveProperty("size");
         expect(openai.openAiImageParams({ ...config, model: "gpt-image", quality }).size).toBe("3840x2160");
     }
     const next = images.imageSettingsForModel({ ...config, size: automatic }, "models::gpt-image");
-    expect(images.selectImageRatio(next, "16:9")).toBe("1536x864");
-    expect(images.imageSettingsForModel({ ...config, size: "16:9", quality: "high" }, "models::gpt-image")).toMatchObject({ scale: "1k", size: "1536x864" });
+    expect(images.selectImageRatio(next, "16:9")).toBe("16:9");
+    for (const scale of ["1k", "2k", "4k"]) {
+        const size = images.selectImageScale(next, scale);
+        const selected = images.imageSettingsForModel({ ...config, size }, "models::gpt-image");
+        expect(selected).toMatchObject({ scale, ratio: "auto", error: "" });
+        expect(openai.openAiImageParams({ ...config, model: "gpt-image", size }).size).toBe(scale.toUpperCase());
+        expect(images.selectImageRatio(selected, "16:9")).toBe(selected.profile!.sizePresets[scale]["16:9"]);
+    }
+    expect(images.selectImageRatio(settings, "auto")).toBe("4K");
+    expect(images.imageSettingsForModel({ ...config, size: "1200x800" }, "models::gpt-image").scale).toBe("auto");
 });
 
 test("switching image types preserves valid settings and reports unsupported resolution or quality", () => {
@@ -434,14 +445,15 @@ test("maintained image profiles drive workbench options, canvas defaults and mod
     const configured: AiConfig = { ...config, channels: [{ ...config.channels[0]!, models: [...config.channels[0]!.models, { name: "maintained-alias", capability: "image", imageType: "openai", imagePreset: "database-id", imageProfile: profile }] }] };
     const settings = images.imageSettingsForModel({ ...configured, size: "auto", quality: "custom-quality" }, model);
     expect(settings.qualities.map(item => item.value)).toEqual(["auto", "custom-quality"]);
-    expect(images.selectImageRatio(settings, "1:1")).toBe("1000x1000");
+    expect(images.selectImageRatio({ ...settings, scale: "1k" }, "1:1")).toBe("1000x1000");
     expect(images.alignImageDimension(1001, settings.profile!.pixelBounds.step)).toBe(1008);
     expect(imageModelSelectionPatch(configured, model)).toEqual({});
     const patch = imageModelSelectionPatch({ ...configured, quality: "high" }, model);
     expect(patch).toEqual({ quality: "custom-quality" });
     expect(imageModelSelectionPatch({ ...configured, ...patch }, "models::gpt-image")).toEqual({ quality: "auto" });
     const node = { id: "image", type: "image", title: "画面", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { model } };
-    expect(canvas.buildGenerationConfig(configured, node, "image")).toMatchObject({ model, quality: "custom-quality", size: "1:1" });
+    expect(canvas.buildGenerationConfig(configured, node, "image")).toMatchObject({ model, quality: configured.quality, size: configured.size });
+    expect(canvas.buildGenerationConfig({ ...configured, size: "", quality: "" }, node, "image")).toMatchObject({ model, quality: "custom-quality", size: "1:1" });
 });
 
 test("个人参数只隐藏未选中的选项，不改变模型能力或清空选项", async () => {
@@ -453,4 +465,26 @@ test("个人参数只隐藏未选中的选项，不改变模型能力或清空�
     const after=images.imageSettingsForModel({...config,quality:"high",hiddenImageQuality:"high,low"},model);
     expect(after.qualities.map(option=>option.value)).toEqual(before.qualities.filter(option=>option.value!=="low").map(option=>option.value));
     expect(after.profile).toEqual(before.profile);
+});
+
+test("复用本轮设置保留当前模型、个人默认值及其他媒体设置", async () => {
+    const { reusedSettings } = await import("@/pages/home/use-creation-config");
+    const current = { ...config, imageModel: "models::gpt-image", videoModel: "models::seedance" };
+    const image = reusedSettings({ capability: "image", model: "old", request: { size: "4K", quality: "high", background: "transparent", n: 1 } } as any, 3, current);
+    expect(image).toEqual({ size: "4K", quality: "high", background: "transparent", count: "3" });
+    expect(current.size).toBe("3840x2160");
+    const video = reusedSettings({ capability: "video", request: { resolution: "720P", duration: 6, ratio: "16:9",
+        generate_audio: false, watermark: true, content: [{ type: "image_url", role: "reference_image" }] } } as any, 1, current);
+    expect(video).toMatchObject({ vquality: "720", videoMode: "reference", videoSeconds: "6", videoSize: "16:9", videoGenerateAudio: "false", videoWatermark: "true" });
+    expect(video).not.toHaveProperty("size");
+    expect(video).not.toHaveProperty("videoModel");
+    expect(generationRequestSettings("image", { resolution: "2k" }).size).toBe("2K");
+    const grok = images.imageSettingsForModel({ ...current, size: "2K" }, "models::grok-imagine-image-2.0");
+    expect(grok).toMatchObject({ resolution: "2k", ratio: "auto", error: "" });
+    expect(images.selectImageRatio(grok, "16:9")).toBe("2048x1152");
+});
+
+test("生成失败保留具体异常", async () => {
+    const { runModelPlugin } = await import("@/services/api/model-plugin");
+    await expect(runModelPlugin({ config, capability: "image", script: 'throw new Error("图片格式无效")' })).rejects.toThrow(/^图片格式无效$/);
 });

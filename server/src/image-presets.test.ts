@@ -27,7 +27,7 @@ test("custom profile IDs control all OpenAI options, pixel boundaries and size m
     profile.pixelBounds.step = 8;
     profile.sizePresets["1k"]["1:1"] = "1000x1000";
     const config = { callType: "openai" as const, preset: "custom-database-id", profile };
-    const body = { model: "arbitrary-model", ...openAiImageParams({ model: "arbitrary-model", size: "1:1", quality: "custom-quality", background: "transparent", imageProfile: profile }) };
+    const body = { model: "arbitrary-model", ...openAiImageParams({ model: "arbitrary-model", size: imageSizeFor(profile, "1k", "1:1"), quality: "custom-quality", background: "transparent", imageProfile: profile }) };
     assert.equal(body.size, "1000x1000"); assert.equal(body.quality, "custom-quality"); assert.equal(body.response_format, "b64_json");
     assert.equal(imageSizeFor(profile, "1k", "1:1"), "1000x1000"); assert.equal(imageRatioOf("1000x1000", profile), "1:1");
     assert.equal(imageRequestCapabilityError(body.model, config, body), "");
@@ -68,4 +68,34 @@ test("each maintained pixel boundary and ratio conversion option affects the req
     ] as const) assert.throws(() => resolveRequestSize(size, { ...base, pixelBounds: bounds }), new RegExp(message));
     base.pixelBounds.ratioShortSide = 1056;
     assert.equal(resolveRequestSize("5:4", base), "1328x1056");
+});
+
+test("自定义像素仍按原有长边档位校验，不能借自动分辨率绕过限制", () => {
+    const profile = structuredClone(defaultImageParameterPresets["openai-default"].profile);
+    const config = { callType: "openai" as const, preset: "openai-default", profile };
+    profile.resolutions = ["1k", "auto"];
+    assert.equal(imageRequestCapabilityError("image", config, { size: "16:9" }), "");
+    assert.match(imageRequestCapabilityError("image", config, { size: "3200x1920" }), /分辨率/);
+    profile.resolutions = ["1k"];
+    assert.equal(imageRequestCapabilityError("image", config, { size: "1008x1008" }), "");
+});
+
+test("自动画幅与分辨率独立校验，固定分辨率和单图锁定保持生效", () => {
+    const profile = structuredClone(defaultImageParameterPresets["openai-default"].profile);
+    const config = { callType: "openai" as const, preset: "openai-default", profile };
+    for (const size of ["1K", "2K", "4K", "16:9", "3840x2160"]) {
+        const body = openAiImageParams({ model: "image", size, quality: "auto", imageProfile: profile });
+        assert.equal(body.size, size);
+        assert.equal(imageRequestCapabilityError("image", config, body), "");
+    }
+    profile.resolutions = ["1k"];
+    assert.ok(imageRequestCapabilityError("image", config, { size: "4K" }));
+    assert.ok(imageRequestCapabilityError("image", config, { size: "16:9" }));
+    assert.throws(() => resolveRequestSize("2K", profile));
+    const grok = defaultImageParameterPresets["grok-imagine-image-2.0"].profile;
+    for (const refs of [[], ["/ref"]]) {
+        const body = grokImageBody("image", "图", "2K", "auto", 1, refs, grok);
+        assert.equal(body.resolution, "2k");
+        assert.ok(!("aspect_ratio" in body));
+    }
 });

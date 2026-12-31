@@ -29,7 +29,8 @@ import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal"
 import { canvasThemes } from "@/lib/canvas-theme";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { imageSettingsForModel } from "@/lib/image-settings";
-import { modelOptionName, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { useCreationConfig } from "@/pages/home/use-creation-config";
+import { modelOptionName, modelOptionLabel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration, imageExtension } from "@/lib/image-utils";
@@ -101,9 +102,8 @@ export default function ImagePage({ home }: { home?: HomeEntry }) {
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const dragDepthRef = useRef(0);
-    const config = useConfigStore((state) => state.config);
-    const effectiveConfig = useEffectiveConfig();
-    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const { config, updateConfig } = useCreationConfig(home?.options);
+    const effectiveConfig = config;
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
@@ -397,8 +397,10 @@ export default function ImagePage({ home }: { home?: HomeEntry }) {
             if (snapshot.references.length) await requestEdit(snapshot.config, snapshot.text, snapshot.references, { creation, editPrompt: imageEdit?.prompt });
             else await requestGeneration(snapshot.config, snapshot.text, { creation });
         },
-        summary: [imageSettings.size, imageSettings.quality, imageSettings.profile?.transparent && config.background === "transparent" && "透明背景", generationCount + " 张"].filter(Boolean).join(" · "),
-        settings: <StudioSettings compact referenceImageCount={references.length}/>,
+        summary: [imageSettings.scales.find(option => option.value === imageSettings.resolution)?.label,
+            imageSettings.ratioLocked ? "参考图比例" : imageSettings.ratio === "auto" ? "自动画幅" : imageSettings.ratio,
+            imageSettings.qualities.find(option => option.value === imageSettings.quality)?.label, imageSettings.profile?.transparent && config.background === "transparent" && "透明背景", generationCount + " 张"].filter(Boolean).join(" · "),
+        settings: <StudioSettings options={home.options} compact referenceImageCount={references.length}/>,
         notice: imageEdit?.error || imageSettings.error || (imageSettings.profile?.maxReferences != null ? "最多可用 " + imageSettings.profile.maxReferences + " 张参考图" : null),
         canUpload: { image: imageSettings.profile?.maxReferences !== 0, video: false, audio: false },
     });

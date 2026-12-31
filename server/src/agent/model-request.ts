@@ -9,7 +9,7 @@ import { ensureKey,modelProvider } from "../tokenone.js";
 import { findCanvasProject } from "../business.js";
 import { HttpError } from "../http.js";
 import { readAgentConfig } from "./config.js";
-import { assertSources,toolSchemas } from "./tools.js";
+import { assertSources,generationModels,toolInputSchema,type toolSchemas } from "./tools.js";
 import { toolJsonSchema } from "./schema.js";
 import { agentEvents } from "./events.js";
 import { lockRun,setState,item,digest,type Run } from "./state.js";
@@ -21,6 +21,26 @@ export function agentRetryDelay(error:unknown,fallback:number){
     const headers=APICallError.isInstance(error)?error.responseHeaders:undefined,ms=headers?.["retry-after-ms"],value=headers?.["retry-after"];
     const parsed=ms!==undefined?Number(ms):value!==undefined?(Number.isFinite(Number(value))?Number(value)*1000:Date.parse(value)-Date.now()):NaN;
     return Number.isFinite(parsed)&&parsed>=0?parsed:fallback;
+}
+
+// Scope the provider contract at dispatch. The pinned SDK registry stays stable across turns.
+function providerTool(tool:any,creation:boolean,models:Record<string,string[]>){
+    const name=tool.name as keyof typeof toolSchemas;
+    const parameters=toolJsonSchema(toolInputSchema(name,creation)) as any;
+    const fields=parameters.properties;
+    const restrict=(field:any,kind:string)=>{
+        if(models[kind]?.length)field.enum=models[kind];
+        else field.description="当前没有此类型的可用生成模型，请勿发起此操作。";
+    };
+    if(name==="prepare_media_nodes")for(const variant of fields.nodes.items.anyOf)restrict(variant.properties.model,variant.properties.kind.const);
+    if(name==="prepare_text_generation")restrict(fields.nodes.items.properties.model,"text");
+    if(name.startsWith("workbench_")&&name.endsWith("_generate"))restrict(fields.model,name.split("_")[1]);
+    let description=tool.description;
+    if(creation&&name==="set_agent_state")description="仅保存创作阶段与方案，不填写画布节点、文件标识或任务 ID。生成参考图 URL 填在生成工具的 references。";
+    if(name==="workbench_image_generate" || name==="prepare_media_nodes")description+=" 图片参数用 parameters.size 字符串，按模型能力填写 auto、分辨率（如 2K）、画幅（如 16:9）或像素尺寸（如 1024x1024）。";
+    if(name==="request_user_input")description+=' options 传对象数组，例如 [{"label":"继续","description":null}]，不能传字符串数组。';
+    if(name==="create_attachment_nodes")description+=" 只传 attachmentNumbers 数组，序号从 1 开始。";
+    return {...tool,description,parameters,strict:true};
 }
 
 // Every actual provider attempt is journalled. Pi's nested retries remain disabled.
@@ -83,7 +103,7 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
             await client.query("UPDATE agent_runs SET decision_count=$2 WHERE id=$1",[run.id,number]);return number;
         },owner);
         if(!step)throw new HttpError(409,"AGENT_BUDGET_PAUSED");
-        let raw:any,transportError:unknown,responseMessage:AssistantMessage|undefined,text="",receivedEvent=false,emptyResponse=false;
+        let raw:any,transportError:unknown,rejectionCode="AGENT_MODEL_REJECTED",responseMessage:AssistantMessage|undefined,text="",receivedEvent=false,emptyResponse=false;
         try{
             let firstOutput:number|undefined,finished:number|undefined;
             const effort=kind==="decision"?run.input.effort:undefined;
@@ -94,13 +114,19 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
                     try{
                         const value=await fetch(url,{...options,redirect:"error"});
                         if(!value.ok){
-                            transportError=new APICallError({message:"Agent provider rejected request",url:String(url),requestBodyValues:{},statusCode:value.status,responseHeaders:Object.fromEntries(value.headers),responseBody:await value.clone().text(),isRetryable:[408,409,429].includes(value.status)||value.status>=500});
+                            const responseBody=await value.clone().text();
+                            if(value.status===403){
+                                try{if(JSON.parse(responseBody)?.error?.code==="insufficient_user_quota")rejectionCode="INSUFFICIENT_BALANCE";}
+                                catch{ /* Preserve non-JSON rejections in the request journal. */ }
+                            }
+                            transportError=new APICallError({message:"Agent provider rejected request",url:String(url),requestBodyValues:{},statusCode:value.status,responseHeaders:Object.fromEntries(value.headers),responseBody,isRetryable:[408,409,429].includes(value.status)||value.status>=500});
                         }return value;
                     }catch(error){transportError=error;throw error;}
                 },
                 onPayload:async payload=>{
                     const native=await options?.onPayload?.(payload,model)??payload;
-                    const body={...native as any,parallel_tool_calls:false,tools:(native as any).tools?.map((tool:any)=>({...tool,parameters:toolJsonSchema(toolSchemas[tool.name as keyof typeof toolSchemas]),strict:true}))};
+                    const models=(native as any).tools?.length ? await generationModels(owner,run,config) : {};
+                    const body={...native as any,parallel_tool_calls:false,tools:(native as any).tools?.map((tool:any)=>providerTool(tool,!!run.model_config.creationSessionId,models))};
                     await owner.query("UPDATE agent_steps SET request=request || $3::jsonb WHERE run_id=$1 AND step=$2",[run.id,step,JSON.stringify({payload:body})]);return body;
                 },
                 onProviderStreamEvent:async(event:any)=>{
@@ -178,14 +204,17 @@ export function requestPiModel(owner:pg.Client,initial:Run,token:string,cancel:A
                     else{await client.query("UPDATE agent_runs SET pi_needs_compaction=true WHERE id=$1",[run.id]);await setState(client,run,"queued");}
                 },owner);throw error;
             }
+            const cause=error instanceof Error ? error.cause : undefined;
+            const networkCode=cause && typeof cause==="object" && "code" in cause && typeof cause.code==="string" ? cause.code : undefined;
+            const reason=signal.aborted ? "模型请求超时" : receivedEvent ? "模型响应流中断" : transportError ? "模型连接失败" : "未收到完整模型响应";
             const retry=!signal.aborted&&retryableAgentError(error)&&attempt<=(run.model_config.limits.modelRetries??0);
             const wait=agentRetryDelay(error,2000*2**(attempt-1));retryAt=Date.now()+wait;
             await transaction(async client=>{
                 run=await lockRun(client,run.id,run.user_id,token);
-                await client.query("UPDATE agent_steps SET responded_at=clock_timestamp(),status=$3,decision=$4,request=jsonb_set(request,'{retry}',$5),usage=COALESCE($6::jsonb,usage) WHERE run_id=$1 AND step=$2",[run.id,step,retry||known?"finished":"unknown",JSON.stringify({...(emptyResponse?{native:responseMessage,calls:[],text,valid:false,finishReason:"stop",errorCode:"AGENT_MODEL_EMPTY_RESPONSE"}:{}),raw,error:error instanceof Error?error.name:"Error",message:error instanceof Error?error.message:"Unknown",status:known?(error as APICallError).statusCode:undefined,body:known?(error as APICallError).responseBody:undefined}),JSON.stringify({attempt,deadline,retryAt,pending:retry,known}),emptyResponse?JSON.stringify(responseMessage!.usage):null]);
+                await client.query("UPDATE agent_steps SET responded_at=clock_timestamp(),status=$3,decision=$4,request=jsonb_set(request,'{retry}',$5),usage=COALESCE($6::jsonb,usage) WHERE run_id=$1 AND step=$2",[run.id,step,retry||known?"finished":"unknown",JSON.stringify({...(emptyResponse?{native:responseMessage,calls:[],text,valid:false,finishReason:"stop",errorCode:"AGENT_MODEL_EMPTY_RESPONSE"}:{}),raw,networkCode,error:error instanceof Error?error.name:"Error",message:error instanceof Error?error.message:"Unknown",status:known?(error as APICallError).statusCode:undefined,body:known?(error as APICallError).responseBody:undefined}),JSON.stringify({attempt,deadline,retryAt,pending:retry,known}),emptyResponse?JSON.stringify(responseMessage!.usage):null]);
                 if(emptyResponse)await client.query("UPDATE agent_runs SET token_count=token_count+$2 WHERE id=$1",[run.id,responseMessage!.usage.totalTokens||0]);
                 if(retry){await item(client,run,"system",`${emptyResponse?"模型未返回正文或工具调用":"文本推理暂时失败"}，等待后自动重试 ${attempt}/${run.model_config.limits.modelRetries}；计入调用预算，失败尝试也可能计费。`,{kind:"model_retry"});}
-                else await setState(client,run,known?"failed":"unknown",known?null:{type:"unknown_model",question:"模型结果未知，可能已计费；不会自动重发，请结束后明确发起新尝试。"},signal.aborted?"AGENT_MODEL_RETRY_TIMEOUT":attempt>1&&retryableAgentError(error)?"AGENT_MODEL_RETRIES_EXHAUSTED":emptyResponse?"AGENT_MODEL_EMPTY_RESPONSE":known?"AGENT_MODEL_REJECTED":"AGENT_MODEL_UNKNOWN");
+                else await setState(client,run,known?"failed":"unknown",known?null:{type:"unknown_model",question:`${reason}，结果未知，可能已计费；不会自动重发，请结束后明确发起新尝试。`},signal.aborted?"AGENT_MODEL_RETRY_TIMEOUT":attempt>1&&retryableAgentError(error)?"AGENT_MODEL_RETRIES_EXHAUSTED":emptyResponse?"AGENT_MODEL_EMPTY_RESPONSE":known?rejectionCode:"AGENT_MODEL_UNKNOWN");
             },owner);
             if(!retry)throw error;
         }

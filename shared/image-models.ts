@@ -1,3 +1,16 @@
+export function isImageScale(size: string) {
+    return /^(1|2|4)k$/i.test(size);
+}
+
+export function parseAspectRatio(value: string) {
+    const match = String(value || "").match(/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/);
+    if (!match) return null;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!width || !height) return null;
+    return { width, height };
+}
+
 export const imageModelTypes = ["openai", "banana", "grok"] as const;
 export type ImageModelType = (typeof imageModelTypes)[number];
 export const IMAGE_DIMENSION_STEP = 16;
@@ -43,7 +56,12 @@ export function imageCapabilityError(profile: ImageProfile, params: { quality?: 
     if (params.quality && !profile.qualities.includes(params.quality)) return "当前模型不支持所选画质，请重新选择。";
     if (params.ratio && !profile.ratios.includes(params.ratio)) return "当前模型不支持所选宽高比，请重新选择。";
     if (params.resolution && !profile.resolutions.includes(params.resolution)) return "当前模型不支持所选分辨率，请重新选择。";
-    if (profile.pixelSize && params.size && params.size !== "auto") return imagePixelSizeError(params.size, profile.pixelBounds);
+    if (profile.pixelSize && params.size && params.size !== "auto") {
+        if (isImageScale(params.size)) return profile.ratios.includes("auto") && profile.resolutions.includes(params.size.toLowerCase()) ? "" : "当前模型不支持此分辨率与自动画幅组合。";
+        const ratio = parseAspectRatio(params.size);
+        if (ratio) return profile.resolutions.includes("auto") && profile.ratios.includes(params.size) && Math.max(ratio.width / ratio.height, ratio.height / ratio.width) <= profile.pixelBounds.maxRatio ? "" : "当前模型不支持此画幅与自动分辨率组合。";
+        return imagePixelSizeError(params.size, profile.pixelBounds);
+    }
     return "";
 }
 

@@ -1,5 +1,5 @@
 import { FolderPlus, Search } from "lucide-react";
-import { type ReactNode, type UIEvent, useEffect, useState } from "react";
+import { type ReactNode, type UIEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { App, Button, Empty, Input, Spin, Tag } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -45,8 +45,8 @@ export default function PromptsPage() {
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-800 dark:text-stone-100">
-            <main className="min-h-0 flex-1 overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-4 py-6 [background-size:16px_16px] sm:px-6 lg:py-8 dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]" onScroll={handleListScroll}>
-                <div className="mx-auto max-w-7xl">
+            <main className="min-h-0 flex-1 overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-4 py-6 [background-size:16px_16px] sm:px-6 md:px-8 lg:py-8 xl:px-10 dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]" onScroll={handleListScroll}>
+                <div className="w-full">
                     <div className="text-center">
                         <h1 className="text-2xl font-semibold text-stone-950 dark:text-stone-100">{t("prompts.title")}</h1>
                         <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">{t("prompts.total", { count: totalPrompts })}</p>
@@ -86,5 +86,22 @@ function PromptFilter({ label, options, selected, onChange }: { label: string; o
 }
 
 function PromptGrid({ items, onOpen, onCopy, renderActions, emptyText }: { items: Prompt[]; onOpen: (item: Prompt) => void; onCopy: (item: Prompt) => void; renderActions: (item: Prompt) => ReactNode; emptyText: string }) {
-    return <div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{items.map((item) => <PromptCard key={`${item.sourceId}:${item.id}`} item={item} onOpen={() => onOpen(item)} onCopy={() => onCopy(item)} extraAction={renderActions(item)} />)}</div>{items.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} className="py-16" /> : null}</div>;
+    const grid = useRef<HTMLDivElement>(null);
+    const [columns, setColumns] = useState(1);
+    useLayoutEffect(() => {
+        const observer = new ResizeObserver(([entry]) => {
+            // 224px minimum card width and 16px gaps, measured after the filter sidebar.
+            setColumns(Math.max(1, Math.floor((entry.contentRect.width + 16) / 240)));
+        });
+        observer.observe(grid.current!);
+        return () => observer.disconnect();
+    }, []);
+    return <div ref={grid} className="flex min-w-0 items-start gap-4">
+        {items.length ? Array.from({ length: columns }, (_, column) =>
+            <div key={column} className="flex min-w-0 flex-1 flex-col gap-4">
+                {items.filter((_, index) => index % columns === column).map(item =>
+                    <PromptCard key={item.sourceId + ":" + item.id} item={item} onOpen={() => onOpen(item)} onCopy={() => onCopy(item)} extraAction={renderActions(item)} />)}
+            </div>
+        ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} className="w-full py-16" />}
+    </div>;
 }

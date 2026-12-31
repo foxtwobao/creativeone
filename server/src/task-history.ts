@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Router } from "express";
 import { fileReferences, collectDeletedFiles } from "./storage.js";
 import { randomUUID } from "node:crypto";
-import { creationMedia } from "./agent/creation-handoff.js";
+import { creationMedia, creationReferences } from "./agent/creation-handoff.js";
 import { readCreativeState } from "./agent/creative-state.js";
 import { readThread, type Client } from "./agent/state.js";
 import { db, transaction } from "./db.js";
@@ -11,19 +11,6 @@ import { HttpError, requireUuid } from "./http.js";
 import { generationPrompt, generationRequestSettings } from "../../shared/generation-request.js";
 
 export const historyRouter = Router();
-function creationReferences(request:Record<string,any>) {
-    const sources = request.image_references || request.images || request.image_urls || (request.image ? [request.image] : []);
-    const refs: any[] = sources.map((image: any) => typeof image === "string" ? image : image?.url).filter(Boolean).map((url: string, index: number) => ({ id: String(index), name: `参考图 ${index+1}`, dataUrl: url, url }));
-    for (const part of request.content || []) if (part.type === "image_url") refs.push({ id: String(refs.length), name: `参考图 ${refs.length+1}`, dataUrl: part.image_url.url, url: part.image_url.url });
-    const media = request.metadata?.input?.media || [];
-    for (const ref of media.filter((item: any) => ["first_frame", "last_frame", "reference_image"].includes(item.type))) refs.push({ id: String(refs.length), name: `参考图 ${refs.length+1}`, dataUrl: ref.url, url: ref.url });
-    const referenceVideos = media.filter((item: any) => item.type === "reference_video"), referenceAudios = media.filter((item: any) => item.type === "reference_audio");
-    for (const kind of ["video", "audio"]) for (const part of request.content || []) if (part.type === `${kind}_url`) {
-        (kind === "video" ? referenceVideos : referenceAudios).push({ url: part[`${kind}_url`].url });
-    }
-    for (const ref of refs) { const match = /^\/api\/files\/image_files\/(.+)$/.exec(ref.dataUrl); if (match) ref.storageKey = decodeURIComponent(match[1]); }
-    return { references: refs, referenceVideos: referenceVideos.map((ref: any,index: number) => ({ id: String(index), name: `参考视频 ${index+1}`, url: ref.url })), referenceAudios: referenceAudios.map((ref: any,index: number) => ({ id: String(index), name: `参考音频 ${index+1}`, url: ref.url })) };
-}
 export function taskHistory(task: any) {
     const request = task.request || {}, model = `${task.channel_id}::${task.model}`;
     const prompt = generationPrompt(request);

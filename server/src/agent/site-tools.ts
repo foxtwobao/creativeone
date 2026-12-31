@@ -95,8 +95,10 @@ export async function executeSiteTool(client:Client,run:Run,call:any,external:{g
             return {images:[],notice:"当前模型不支持图片理解"};
         const images=await Promise.all([...new Set<number>(input.attachmentNumbers)].map(async number=>{
             const file=files[number-1];
-            if(file?.kind!=="image")throw new HttpError(400,"INVALID_FILE_REFERENCE");
-            return (await storedFileInfo(run.user_id,file.url,client)).url;
+            if(file?.kind!=="image")throw new ToolParameterError("请根据本轮附件和历史图片清单选择有效的图片编号，不要使用旧轮次的编号。","INVALID_FILE_REFERENCE");
+            const original=await storedFileInfo(run.user_id,file.url,client);
+            if(!original.mimeType.startsWith("image/"))throw new HttpError(400,"INVALID_FILE_REFERENCE");
+            return original.url;
         }));
         return {images};
     }

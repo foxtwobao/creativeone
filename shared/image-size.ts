@@ -1,9 +1,18 @@
-import { inferMediaRatio, inferMediaScale, parseAspectRatio } from "./media-size.js";
+import { inferMediaRatio, inferMediaScale, parseAspectRatio, parsePixelSize } from "./media-size.js";
 import { resolveRequestSize } from "./image-openai.js";
 import type { ImageProfile } from "./image-models.js";
 
-export function imageScaleOf(size: string, profile: ImageProfile) {
+export function imagePresetScale(size: string, profile: ImageProfile) {
     return Object.keys(profile.sizePresets).find(scale => Object.values(profile.sizePresets[scale]).includes(size)) || inferMediaScale(size);
+}
+
+export function imageScaleOf(size: string, profile: ImageProfile) {
+    const scale = imagePresetScale(size, profile);
+    // Custom pixels still belong to a configured resolution tier for model validation.
+    const pixels = scale === "auto" && profile.pixelSize ? parsePixelSize(size) : null;
+    if (!pixels) return scale;
+    const longSide = Math.max(pixels.width, pixels.height);
+    return longSide >= 3072 ? "4k" : longSide >= 1536 ? "2k" : "1k";
 }
 export function imageRatioOf(size: string, profile: ImageProfile) {
     if (!size || size === "auto") return "auto";
@@ -15,7 +24,7 @@ export function imageRatioOf(size: string, profile: ImageProfile) {
     return inferMediaRatio(size);
 }
 export function imageSizeFor(profile: ImageProfile, scale: string, ratio: string) {
-    if (ratio === "auto") return "auto";
+    if (ratio === "auto") return scale === "auto" ? "auto" : scale.toUpperCase();
     return profile.sizePresets[scale]?.[ratio] || ratio;
 }
 export function imageRatioAndResolution(profile: ImageProfile, size: string, omitRatio = false) {

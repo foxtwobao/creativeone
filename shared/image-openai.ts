@@ -1,4 +1,4 @@
-import { imageSizePresets } from "./media-size.js";
+import { imageSizePresets, isImageScale } from "./media-size.js";
 type AiConfig = { model: string; size: string; quality: string; background?: string; imageProfile?: ImageProfile };
 import { IMAGE_DIMENSION_STEP, imagePixelSizeError, imageCapabilityError, type ImageProfile } from "./image-models.js";
 
@@ -101,11 +101,21 @@ function validateImageSize(width: number, height: number, profile?: ImageProfile
 export function resolveRequestSize(size: string, profile?: ImageProfile) {
     const value = size.trim();
     if (!value || value.toLowerCase() === "auto") return undefined;
+    if (isImageScale(value)) {
+        if (profile && (!profile.resolutions.includes(value.toLowerCase()) || !profile.ratios.includes("auto"))) throw new Error("当前模型不支持此分辨率与自动画幅组合。");
+        return value.toUpperCase();
+    }
     const dimensions = parseImageDimensions(value);
     if (dimensions) {
         validateImageSize(dimensions.width, dimensions.height, profile);
         return `${dimensions.width}x${dimensions.height}`;
     }
-    if (value.includes(":")) return resolveSize(value, profile);
+    if (value.includes(":")) {
+        if (profile?.ratios.includes(value) && profile.resolutions.includes("auto")) {
+            parseImageRatio(value, profile.pixelBounds.maxRatio);
+            return value;
+        }
+        return resolveSize(value, profile);
+    }
     throw new Error(apiText("invalidImageSizeFormat"));
 }

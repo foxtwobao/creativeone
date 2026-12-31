@@ -1,4 +1,4 @@
-import { imageSizePresets } from "./image-models.js";
+import { imageSizePresets, isImageScale, parseAspectRatio } from "./image-models.js";
 
 export const mediaScaleOptions = ["1k", "2k", "4k", "auto"] as const;
 export const mediaRatioOptions = [
@@ -14,21 +14,12 @@ export const mediaRatioOptions = [
     { value: "auto", width: 0, height: 0 },
 ] as const;
 
-export { imageSizePresets } from "./image-models.js";
+export { imageSizePresets, isImageScale, parseAspectRatio } from "./image-models.js";
 
 export function parsePixelSize(value: string) {
     const match = String(value || "").match(/^(\d+)x(\d+)$/i);
     if (!match) return null;
     return { width: Number(match[1]), height: Number(match[2]) };
-}
-
-export function parseAspectRatio(value: string) {
-    const match = String(value || "").match(/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/);
-    if (!match) return null;
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-    if (!width || !height) return null;
-    return { width, height };
 }
 
 export const videoRatioOptions = [
@@ -57,20 +48,17 @@ export function normalizeMediaScale(value: string | undefined) {
 
 export function inferMediaScale(size: string, storedScale?: string) {
     if (storedScale) return normalizeMediaScale(storedScale);
+    if (isImageScale(size)) return normalizeMediaScale(size);
     if (!size || size === "auto") return "auto";
     if (parseAspectRatio(size)) return "auto";
     const pixels = parsePixelSize(size);
     if (!pixels) return "auto";
     const presetScale = Object.keys(imageSizePresets).find((scale) => Object.values(imageSizePresets[scale]).includes(`${pixels.width}x${pixels.height}`));
-    if (presetScale) return presetScale;
-    const longSide = Math.max(pixels.width, pixels.height);
-    if (longSide >= 3072) return "4k";
-    if (longSide >= 1536) return "2k";
-    return "1k";
+    return presetScale ?? "auto";
 }
 
 export function inferMediaRatio(size: string, fallback = "1:1") {
-    if (!size || size === "auto") return "auto";
+    if (!size || size === "auto" || isImageScale(size)) return "auto";
     if (parseAspectRatio(size)) return size;
     for (const presets of Object.values(imageSizePresets)) {
         const exact = Object.entries(presets).find(([, pixels]) => pixels === size);
@@ -99,7 +87,8 @@ export function computeMediaSize(scale: string, ratio: string) {
 export function readMediaDimensions(size: string, scale: string, ratio: string) {
     const pixels = parsePixelSize(size);
     if (pixels) return pixels;
-    const computed = computeMediaSize(scale === "auto" ? "1k" : scale, ratio === "auto" ? "1:1" : ratio);
+    if (ratio === "auto") return { width: 0, height: 0 };
+    const computed = computeMediaSize(scale === "auto" ? "1k" : scale, ratio);
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 

@@ -162,11 +162,11 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
         if (axios.isAxiosError(error)) {
             const data = error.response?.data;
             const body = data instanceof Blob ? await data.text().then((text) => JSON.parse(text)).catch(() => null) : data;
-            const message = cloudErrorMessage(body);
-            if (message) throw new Error(message);
+            const message = cloudErrorMessage(body) || body?.error?.message || body?.message;
+            if (typeof message === "string" && message.trim()) throw new Error(message, { cause: error });
         }
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
+        if (error instanceof Error && error.message.trim()) throw error;
+        throw new Error(typeof error === "string" && error.trim() ? error : "生成请求失败，请查看任务详情。", { cause: error });
     }
 }
 

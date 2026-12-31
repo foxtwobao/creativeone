@@ -1,3 +1,4 @@
+import { CopyErrorButton } from "@/components/copy-error-button";
 import { App, Button, Card, Descriptions, Drawer, Image, Tag } from "antd";
 import { FileText, Film, ImageIcon, LoaderCircle, Music2 } from "lucide-react";
 import { useState } from "react";
@@ -44,6 +45,7 @@ export function TaskCard({ work, onRefresh, onRemove, onEdit, onCanvas, compact 
                 {work.state === "attention" ? <p className="break-words text-xs text-muted-foreground">{task.error_message || "请查看详情处理此任务"}</p> : null}
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2 sm:max-w-80">
+                    {task.error_message && <CopyErrorButton task={task} />}
                     <Button size="small" onClick={() => setOpen(true)}>{compact ? "任务详情" : "查看"}</Button>
                     {!compact && work.state === "completed" && media.length === 1 ? <Button size="small" href={media[0].url} download>下载</Button> : null}
                     {!compact && work.state === "completed" && features.canvas && (media.length || task.result?.text) ? <Button size="small" onClick={onCanvas}>添加到画布</Button> : null}

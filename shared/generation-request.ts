@@ -18,10 +18,12 @@ export function generationPrompt(request?: Record<string, any> | null): string {
 
 export function generationRequestSettings(capability: string, request: Record<string, any>) {
     const ratio = request.ratio || "auto";
-    // Single-image Grok edits omit ratio; this preset retains resolution while the editor locks ratio to the reference.
-    const imageRatio = request.aspect_ratio || (request.image ? "1:1" : "auto");
+    const scale = request.resolution?.toLowerCase();
+    const imageSize = request.aspect_ratio && request.aspect_ratio !== "auto"
+        ? imageSizePresets[scale]?.[request.aspect_ratio] || request.aspect_ratio
+        : scale && scale !== "auto" ? scale.toUpperCase() : "auto";
     return {
-        size: capability === "image" ? request.size || imageSizePresets[request.resolution]?.[imageRatio] || request.aspect_ratio || "auto" : "",
+        size: capability === "image" ? request.size || imageSize : "",
         videoSize: capability === "video" ? ratio === "adaptive" ? "auto" : ratio : "",
         quality: request.quality || "auto",
         background: request.background || "",
@@ -31,6 +33,6 @@ export function generationRequestSettings(capability: string, request: Record<st
         videoGenerateAudio: String(request.metadata?.parameters?.audio ?? request.generate_audio ?? true),
         videoWatermark: String(request.metadata?.parameters?.watermark ?? request.watermark ?? false),
         videoFastMode: request.metadata?.parameters?.fast_mode === undefined ? "" : String(request.metadata.parameters.fast_mode),
-        videoMode: [...(request.content || []), ...(request.metadata?.input?.media || [])].some((part: any) => ["reference_image", "reference_video", "reference_audio"].includes(part.role || part.type)) ? "reference" : "frames",
+        videoMode: request.omni_reference_task_type === "reference" || [...(request.content || []), ...(request.metadata?.input?.media || [])].some((part: any) => ["reference_image", "reference_video", "reference_audio"].includes(part.role || part.type)) ? "reference" : "frames",
     };
 }

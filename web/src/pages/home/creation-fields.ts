@@ -1,4 +1,5 @@
 import type { AudioSubmission } from "@/services/api/audio";
+import type { CreationOptions } from "./use-creation-config";
 import type { CreationContext } from "@/services/api/creation-sessions";
 import { useState, type ReactNode } from "react";
 import { defaultMusicInput, type SpeechInput } from "../../../../shared/audio";
@@ -9,6 +10,7 @@ import type { imageHistory, ImageEdit } from "./creation-turns";
 
 export function useCreationFields() {
     return {
+        options: useState<CreationOptions>({}),
         prompt: useState(""),
         audioPrompt: useState(""),
         audioTaskId: useState<string>(),

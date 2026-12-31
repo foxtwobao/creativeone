@@ -30,7 +30,8 @@ import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUr
 import { createVideoGenerationTask, isVideoTaskFailed, resumeVideoGenerationTask, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
 import { archiveMedia, useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
-import { modelOptionName, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { useCreationConfig } from "@/pages/home/use-creation-config";
+import { modelOptionName, modelOptionLabel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { videoSizeOptions, videoSettingsForModel } from "@/lib/video-settings";
@@ -93,9 +94,8 @@ export default function VideoPage({ home }: { home?: HomeEntry }) {
     const dragDepthRef = useRef(0);
     const activeLogIdsRef = useRef<Set<string>>(new Set());
     const agentTaskIdsRef = useRef(new Map<string, string>());
-    const config = useConfigStore((state) => state.config);
-    const effectiveConfig = useEffectiveConfig();
-    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const { config, updateConfig } = useCreationConfig(home?.options);
+    const effectiveConfig = config;
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
@@ -503,7 +503,7 @@ export default function VideoPage({ home }: { home?: HomeEntry }) {
             videoSettings.fastMode === undefined ? "" : videoSettings.fastMode ? "优先处理" : "标准处理",
             videoSettings.audioOptions && (videoSettings.generateAudio ? "生成声音" : "不生成声音"),
             videoSettings.audioOptions && (videoSettings.watermark ? "水印" : "无水印")].filter(Boolean).join(" · "),
-        settings: <GenerationSettings compact referenceImageCount={references.length} media={{ videos: referenceVideos, audios: referenceAudios }}/>,
+        settings: <GenerationSettings options={home.options} compact referenceImageCount={references.length} media={{ videos: referenceVideos, audios: referenceAudios }}/>,
         notice: referenceNotice,
         canUpload: { image: videoSettings.profile.maxImages !== 0, video: videoSettings.profile.maxVideos !== 0, audio: videoSettings.profile.maxAudios !== 0 },
     });
@@ -640,11 +640,10 @@ export default function VideoPage({ home }: { home?: HomeEntry }) {
     );
 }
 
-function GenerationSettings({ referenceImageCount, media, compact = false }: { compact?: boolean; referenceImageCount: number; media: { videos: ReferenceVideo[]; audios: ReferenceAudio[] } }) {
-    const config = useEffectiveConfig();
+function GenerationSettings({ options, referenceImageCount, media, compact = false }: { options?: HomeEntry["options"]; compact?: boolean; referenceImageCount: number; media: { videos: ReferenceVideo[]; audios: ReferenceAudio[] } }) {
+    const { config, updateConfig } = useCreationConfig(options);
     const settings = videoSettingsForModel(config, config.videoModel || config.model, referenceImageCount, media);
     const { profile, modes, durationConfigurable, ratio, ratios, resolution, mode, seconds, forcedReference, generateAudio, watermark, error, resolutions, secondsRange, autoSeconds, automaticDuration, framesAdaptive } = settings;
-    const updateConfig = useConfigStore((state) => state.updateConfig);
     if (compact) return <section aria-label="视频生成参数" className={styles.quickParameters}>
         <div className={styles.quickFields}>
             <label><span>分辨率</span><Select aria-label="视频分辨率" variant="borderless" value={resolution} options={resolutions} onChange={(value) => updateConfig("vquality", value)} /></label>

@@ -51,7 +51,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
             >
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
                 {error ? <p role="alert" className="text-xs" style={{ color: theme.node.muted }}>{error}</p> : null}
-                {profile.pixelSize && activeSize === "auto" ? <p className="text-xs" style={{ color: theme.node.muted }}>尺寸由模型决定；选择具体比例后使用 1K，可继续调整分辨率。</p> : null}
+                {profile.pixelSize && selectedRatio === "auto" ? <p className="text-xs" style={{ color: theme.node.muted }}>画幅由模型决定，分辨率可单独选择。</p> : null}
                 {qualities.length > 0 ? <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
@@ -68,9 +68,9 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <span className="text-xs" style={{ color: theme.node.muted }}>宽高自动向上对齐到 {profile.pixelBounds.step} 的倍数</span>
                     </div>
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
-                        <DimensionInput step={profile.pixelBounds.step} prefix="W" value={dimensions.width} disabled={activeSize === "auto"} theme={theme} onChange={(value) => updateDimension("width", value)} />
+                        <DimensionInput step={profile.pixelBounds.step} prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("width", value)} />
                         <span className="text-lg opacity-45">↔</span>
-                        <DimensionInput step={profile.pixelBounds.step} prefix="H" value={dimensions.height} disabled={activeSize === "auto"} theme={theme} onChange={(value) => updateDimension("height", value)} />
+                        <DimensionInput step={profile.pixelBounds.step} prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("height", value)} />
                     </div>
                 </div> : null}
                 {scales.length ? <div className="space-y-2.5">
@@ -153,9 +153,9 @@ export function imageQualityLabel(value: string) {
 export function imageSizeLabel(size: string) {
     const scale = inferMediaScale(size);
     const ratio = parseAspectRatio(size) ? size : inferMediaRatio(size);
-    if (ratio === "auto" || size === "auto") return i18n.t("settingsPanels.common.auto");
+    if (ratio === "auto") return (scale === "auto" ? "" : scale.toUpperCase() + " · ") + i18n.t("settingsPanels.common.auto");
     if (scale === "auto") return ratio;
-    return `${scale} · ${ratio}`;
+    return `${scale.toUpperCase()} · ${ratio}`;
 }
 
 function OptionPill({ selected, disabled = false, theme, onClick, children }: { selected: boolean; disabled?: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
