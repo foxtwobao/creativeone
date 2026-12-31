@@ -13,6 +13,8 @@ export const env = z.object({
     IDONE_ALLOW_HTTP: z.enum(["true", "false"]).default("false"),
     IDONE_CLIENT_ID: z.string().min(1),
     IDONE_CLIENT_SECRET: z.string().min(1),
+    MCP_ENABLED: z.enum(["true", "false"]).default("false"),
+    MCP_OAUTH_CLIENT_IDS: z.string().default("").transform(value => [...new Set(value.split(",").map(client => client.trim()).filter(Boolean))]),
     ADMIN_SUBJECTS: z.string().min(1),
     ENHANCER_BASE_URL: z.url(),
     ENHANCER_APP_CREDENTIAL: z.preprocess(emptyAsUndefined, z.string().min(1).optional()),

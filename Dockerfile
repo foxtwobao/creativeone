@@ -18,6 +18,7 @@ ENV NODE_ENV=production PORT=4011 MEDIA_DIR=/app/data/media
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY server/src ./src
+COPY VERSION /app/VERSION
 COPY shared /app/shared
 COPY server/schema.sql ./schema.sql
 

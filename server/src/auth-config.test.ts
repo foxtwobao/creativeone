@@ -7,17 +7,32 @@ const settings = {
     APP_ORIGIN: "https://app.test", APP_ORIGINS: '["https://app.test","https://ccpg.test"]', APP_DOMAIN_SUFFIXES: "", ENHANCER_BASE_URL: "https://reseller.test",
     RESELLER_APP_ID: "creativeone", IDONE_ISSUER: "https://idone.test", IDONE_DISCOVERY_URL: "",
     IDONE_CLIENT_ID: "creativeone", IDONE_CLIENT_SECRET: "test-secret", ADMIN_SUBJECTS: "admin",
+    MCP_ENABLED: "false", MCP_OAUTH_CLIENT_IDS: "",
 };
 const load = (overrides: Record<string, string> = {}) => spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     const { env, loginSites, resolveLoginSite } = await import('./src/config.ts');
     console.log(JSON.stringify({ origins: [...loginSites.values()].map(site => site.origin), reseller: env.ENHANCER_BASE_URL, appId: env.RESELLER_APP_ID,
+        mcpEnabled: env.MCP_ENABLED, mcpClientIds: env.MCP_OAUTH_CLIENT_IDS,
         ...(process.env.TEST_HOSTS ? { sites: JSON.parse(process.env.TEST_HOSTS).map(host => resolveLoginSite(host)?.origin ?? null) } : {}) }));
 `], { cwd: new URL("..", import.meta.url), env: { ...process.env, ...settings, ...overrides }, encoding: "utf8" });
 
 test("existing Reseller origin and exact public origins are independent", () => {
     const result = load();
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { origins: ["https://app.test", "https://ccpg.test"], reseller: "https://reseller.test", appId: "creativeone" });
+    assert.deepEqual(JSON.parse(result.stdout), { origins: ["https://app.test", "https://ccpg.test"], reseller: "https://reseller.test", appId: "creativeone", mcpEnabled: "false", mcpClientIds: [] });
+});
+
+test("MCP remains closed without an approved OAuth client", () => {
+    const result = load({ MCP_ENABLED: "true" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).mcpClientIds, []);
+    assert.notEqual(load({ MCP_ENABLED: "enabled" }).status, 0);
+});
+
+test("MCP OAuth client allowlist parses exact identifiers", () => {
+    const result = load({ MCP_ENABLED: "true", MCP_OAUTH_CLIENT_IDS: "codex-client, agentone-client, codex-client" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).mcpClientIds, ["codex-client", "agentone-client"]);
 });
 
 test("reject invalid or ambiguous origins instead of accepting arbitrary callback origins", () => {
