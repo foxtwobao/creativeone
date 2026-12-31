@@ -1,6 +1,6 @@
 # CreativeONE 云端 MCP 设计稿
 
-状态为待评审。本文描述拟新增的远程接口，未开放任何服务。基线为 `main@b2c64de`。
+已确认本地 Codex 通过 OAuth 登录授权。其余设计待评审，远程服务尚未开放。基线为 `main@b2c64de`。
 
 ## 1. 用户能完成什么
 
@@ -38,6 +38,22 @@ BotONE ── /api/integrations/v1 ── 原有公共创作鉴权及 REST 路�
 - **上线前置条件**。现有公共接口通过 IDONE UserInfo 取得 `iss/sub`，其 `aud` 表示签发客户端，不能据此证明令牌专用于 MCP。需先核实 IDONE 是否能签发并验证面向该 MCP 资源的访问令牌及权限。若无法验证，不开放远程端点，现有 REST 照常运行。不得把任意登录令牌转交 MCP，也不自行增加调用方签名、共享密钥或自定义授权协议。
 - 每次请求验证 Bearer 的签发方、有效性、目标资源和权限，按受信身份 `(issuer, sub)` 映射当前用户。只复用与实际令牌类型兼容的身份验证逻辑。MCP 不接受 Cookie 回退、模型传入的用户 ID 或客户端自报的授权状态。不得将 MCP 令牌透传给模型、TokenONE 或其他业务 API。
 - 建议权限为 `creative:read`（能力及本人任务）、`creative:generate`（申请生成）、`creative:files`（上传和取回文件）。画布另授 `canvas:read`、`canvas:write`。工具清单按权限过滤，执行时再次鉴权。模型资格仍由 CreativeONE 和 Reseller 判定。只有登录身份时不自动获得创作资格。
+
+### 本地 Codex 首次接入
+
+首版只提供 OAuth 登录，不要求用户复制个人令牌或模型 Key。建议为本地 Codex 单独登记公共客户端，使用授权码与 PKCE S256，不向用户分发 CreativeONE 网站的客户端密钥。浏览器登录完成后回到本机 Codex，登录本身不创建任务、不扣费。模型服务授权与单次创作确认分别处理。
+
+部署方需先验证 IDONE 支持公共客户端、回环地址、PKCE、目标资源和权限校验。依据 [Codex 官方接入说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 核对实际回调地址及动态端口处理。回调路径可能包含与服务地址关联的标识，不能套用网站的 `/api/auth/callback`。验证完成后公布实际服务地址和公共客户端 ID。
+
+以下 PowerShell 模板仅供服务上线后使用。假定部署方登记的资源标识与 MCP 地址相同。
+
+```powershell
+$mcpUrl = 'https://creative.example.com/api/mcp'
+$clientId = '<部署方提供的公共客户端 ID>'
+codex mcp add creativeone --url $mcpUrl --oauth-client-id $clientId --oauth-resource $mcpUrl
+```
+
+若添加时已完成浏览器授权，无需重复登录。尚未授权时执行 `codex mcp login creativeone`。用 `codex mcp list` 检查配置，再在新会话中要求「只调用 creative_capabilities 查询可用图片模型，不创建任务」。以工具返回当前账号的目录且无新增任务作为成功标准。另验收拒绝授权、换号、失效后重新登录与撤销后拒绝访问。
 
 ## 4. 第一阶段工具合同
 
