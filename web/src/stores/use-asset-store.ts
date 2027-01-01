@@ -77,12 +77,19 @@ export const useAssetStore = create<AssetStore>()((set) => ({
     cleanupImages: () => cleanupUnusedImages(),
 }));
 
-export function archiveMedia(file: Blob, source: UploadSource = "参考素材", title = file instanceof File ? file.name : "粘贴图片", folder?: string) {
+export function archiveMediaAsset(file: Blob, source: UploadSource = "参考素材", title = file instanceof File ? file.name : "粘贴图片", folder?: string) {
     file = file instanceof File ? normalizeMediaFile(file) : file;
     return run(async () => {
         if (file.type.startsWith("image/")) assertReferenceImageSize(file.size);
-        const {asset, reused} = await archiveUpload(file, source, title.trim() || source, folder);
+        const result = await archiveUpload(file, source, title.trim() || source, folder);
+        const { asset } = result;
         useAssetStore.setState(state => ({assets:[asset,...state.assets.filter(a=>a.id!==asset.id)]}));
+        return result;
+    });
+}
+
+export function archiveMedia(...args: Parameters<typeof archiveMediaAsset>) {
+    return archiveMediaAsset(...args).then(({asset, reused}) => {
         const url = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
         return {...asset.data, url, storageKey:asset.data.storageKey!, durationMs:asset.kind==="image"?undefined:asset.data.durationMs, reused};
     });

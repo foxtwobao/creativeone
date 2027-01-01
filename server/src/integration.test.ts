@@ -1735,10 +1735,13 @@ test("archived uploads deduplicate per owner and selected exports keep folders, 
     assert.deepEqual([a.status,b.status].sort(),[200,201]);
     const one=await a.json(),two=await b.json();
     assert.equal(one.asset.id,two.asset.id);
+    assert.equal(one.referenceId,two.referenceId);
+    assert.equal(one.referenceId,(await db.query("SELECT disk_id FROM files WHERE user_id=$1 AND key=$2",[alice,one.asset.data.storageKey])).rows[0].disk_id);
     assert.equal(one.asset.data.width,9);
     assert.notEqual(one.reused,two.reused);
     const other=await (await upload(bob)).json();
     assert.notEqual(other.asset.id,one.asset.id);
+    assert.notEqual(other.referenceId,one.referenceId);
     const text=(await (await call("/assets",alice,"POST",{title:"../剧本",kind:"text",data:{content:"清晨"},tags:[],coverUrl:""})).json()).asset;
     const works=["asset:"+one.asset.id,"asset:"+text.id];
     assert.equal((await call("/works/export",bob,"POST",{works})).status,404);

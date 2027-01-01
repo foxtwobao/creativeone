@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Input, Modal, Popconfirm, Segmented, Spin } from "antd";
-import { Copy, Eye, EyeOff, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { Copy, Eye, EyeOff, KeyRound, Plus, RefreshCw, Upload } from "lucide-react";
 import { useCopyText } from "@/hooks/use-copy-text";
-import { cloudSession } from "@/services/api/cloud";
+import { CloudError, cloudSession } from "@/services/api/cloud";
 import { createMcpSetup, createPersonalAccessToken, fetchPersonalAccessTokens, revokePersonalAccessToken } from "@/services/api/personal-access-tokens";
 import { fetchMcpGrants, revokeMcpGrant } from "@/services/api/mcp";
+import { archiveMediaAsset } from "@/stores/use-asset-store";
 import { setupPrompt } from "./mcp-setup";
 
 const formatTime = (value: string) => new Date(value).toLocaleString("zh-CN");
@@ -20,11 +21,54 @@ async function copySetupText(text: Promise<string>) {
     }
 }
 
+function ReferencePicker() {
+    const picker = useRef<HTMLInputElement>(null);
+    const [file, setFile] = useState<File>();
+    const [uploading, setUploading] = useState(false);
+    const [id, setId] = useState("");
+    const copy = useCopyText();
+    const { message } = App.useApp();
+    async function upload() {
+        if (!file || uploading) return;
+        setUploading(true);
+        try {
+            const result = await archiveMediaAsset(file);
+            setId(result.referenceId);
+            message.success(result.reused ? "已复用素材库里的相同文件" : "已保存到素材库");
+        } catch (error) {
+            if (error instanceof CloudError) {
+                message.error(error.status === 413 ? "文件超过本站大小限制，请缩小后再上传。" :
+                    [415, 422].includes(error.status) ? "无法识别素材，请检查文件格式。" : "上传未完成，请检查账号和网络。");
+            } else message.error(error instanceof Error ? error.message : "上传未完成");
+        } finally { setUploading(false); }
+    }
+    return <details className="text-sm">
+        <summary className="cursor-pointer leading-6">AI 无法读取文件？手动上传参考素材</summary>
+        <div className="mt-2 space-y-2">
+            <p className="leading-6 text-muted-foreground">把图片、视频或音频保存到当前账号的素材库，将引用 ID 发给同一账号下的 AI。</p>
+            <input hidden ref={picker} type="file" accept="image/*,video/*,audio/*" onChange={event => {
+                const selected = event.target.files?.[0];
+                if (selected) { setFile(selected); setId(""); }
+                event.target.value = "";
+            }} />
+            <div className="flex flex-wrap items-center gap-2">
+                <Button size="small" disabled={uploading} onClick={() => picker.current?.click()}>选择文件</Button>
+                {file && <span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>}
+                {file && !id && <Button size="small" icon={<Upload size={14} />} loading={uploading} onClick={upload}>确认上传</Button>}
+            </div>
+            {id && <div className="flex items-center gap-2 rounded-lg bg-muted p-2" role="status">
+                <code className="min-w-0 flex-1 select-all break-all">{id}</code>
+                <Button type="text" size="small" icon={<Copy size={14} />} onClick={() => copy(id, "引用 ID 已复制")}>复制引用 ID</Button>
+            </div>}
+        </div>
+    </details>;
+}
+
 function RemoteAccess({ origin }: { origin: string }) {
     const { message } = App.useApp();
     const copy = useCopyText();
     const url = origin + "/mcp";
-    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。以后收到 awaiting_confirmation，展示预览和收费提示，等我明确答复再调用 confirm_action。`;
+    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。仅在我指定文件时用 upload_reference 上传，按要求用 download_output 保存作品，不覆盖已有文件。收到 awaiting_confirmation 后展示预览，等我明确答复再调用 confirm_action。`;
     const query = useQuery({
         queryKey: ["mcp-grants", cloudSession?.user.id], queryFn: ({ signal }) => fetchMcpGrants(signal),
         refetchOnMount: "always", refetchOnWindowFocus: "always",
@@ -51,7 +95,8 @@ function RemoteAccess({ origin }: { origin: string }) {
                 </details>
                 <Button type="primary" icon={<Copy size={15} />} onClick={() => copy(prompt, "已复制说明，不含凭据")}>复制给 AI</Button>
             </div>
-            <p className="text-sm leading-6 text-muted-foreground">客户端需能访问本站。上传本机文件或自动保存作品到本机，请选「本地安装」。</p>
+            <p className="text-sm leading-6 text-muted-foreground">客户端需能访问本站。有文件读写和网络权限的 AI 可直接上传指定素材、保存作品。</p>
+            <ReferencePicker />
         </section> : <p>请使用本站 HTTPS 地址打开此页，再复制远程配置。</p>}
         <section className="space-y-2 border-t border-border pt-4">
             <div className="flex items-center justify-between">
@@ -68,7 +113,7 @@ function RemoteAccess({ origin }: { origin: string }) {
                             <p className="break-all text-xs text-muted-foreground"><bdi>{grant.clientId}</bdi></p>
                             <p className="text-xs text-muted-foreground">{formatTime(grant.createdAt)} 授权 · {formatTime(grant.expiresAt)} 到期</p>
                         </div>
-                        <Popconfirm title="撤销此连接？" description="该授权及对应的下载链接将立即失效。" okText="撤销" cancelText="取消"
+                        <Popconfirm title="撤销此连接？" description="该授权及对应的上传和下载链接将立即失效。" okText="撤销" cancelText="取消"
                             okButtonProps={{ danger: true }} onConfirm={() => revoke(grant.id)}>
                             <Button type="text" size="small" danger>撤销</Button>
                         </Popconfirm>
