@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+import { Agent, MockAgent } from "undici";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { db } from "./db.js";
+import { env, loginSites } from "./config.js";
+import { executeMediaTask } from "./generation-executor.js";
+
+export async function testRemoteMcp(base: string, alice: string, bob: string, pat: string) {
+    const origin = new URL(base).origin, host = new URL(base).host;
+    const site = loginSites.get(host)!;
+    loginSites.set(host, { origin });
+    await db.query("UPDATE sessions SET origin=$1 WHERE user_id IN ($2,$3)", [origin, alice, bob]);
+    const endpoint = origin + "/mcp";
+    const oauth = origin + "/api/mcp/oauth/";
+    const web = (path: string, method = "GET", body?: object, cookie = "", user = alice, csrf = "csrf-" + user) =>
+        fetch(origin + "/api/mcp/" + path, {
+            method, headers: { Cookie: "creativeone=" + user + "; " + cookie, Origin: origin, "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+            body: body && JSON.stringify(body),
+        });
+    const register = (uri: string) => fetch(oauth + "register", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_name: "Test CLI", redirect_uris: [uri], token_endpoint_auth_method: "none" }) });
+    const redirect_uri = "http://127.0.0.1:4900/callback", resource = endpoint;
+    const registered = await register(redirect_uri);
+    assert.equal(registered.status, 201);
+    const { client_id } = await registered.json() as any;
+    const token = (args: Record<string, string>, path = "token") => fetch(oauth + path, { method: "POST", body: new URLSearchParams({ client_id, resource, ...args }) });
+    const code_verifier = randomBytes(32).toString("base64url");
+    const params = { client_id, redirect_uri, resource, response_type: "code", scope: "creative offline_access", state: "opaque+data",
+        code_challenge_method: "S256", code_challenge: createHash("sha256").update(code_verifier).digest("base64url") };
+    const authorize = (extra = {}) => fetch(oauth + "authorize?" + new URLSearchParams({ ...params, ...extra }), { redirect: "manual" });
+    const probe = (token: string, session = "") => fetch(endpoint, { method: "DELETE", headers: { Authorization: "Bearer " + token, "Mcp-Session-Id": session } });
+    const clients: Client[] = [];
+    let answer = "accept";
+    async function connect(token: string, form = false) {
+        const client = new Client({ name: "test", version: "1" }, { capabilities: form ? { elicitation: { form: {} } } : {} });
+        clients.push(client);
+        if (form) client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+            assert.match(params.message, /可能收费/);
+            if (answer === "error") throw new Error("No form UI");
+            return { action: answer === "cancel" ? "cancel" : "accept", content: { confirm: answer === "accept" } };
+        });
+        const transport = new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: { Authorization: "Bearer " + token } } });
+        await client.connect(transport);
+        async function call(name: string, args: Record<string, unknown> = {}, fail = false) {
+            const result = await client.callTool({ name, arguments: args });
+            const text = (result.content as any)[0].text;
+            assert.equal(Boolean(result.isError), fail, name + (result.isError ? ": " + text : ""));
+            return fail ? text : JSON.parse(text);
+        }
+        return { call, transport, client };
+    }
+    async function issue(allow: boolean) {
+        const start = await authorize();
+        assert.equal(start.status, 303);
+        const cookie = start.headers.get("set-cookie")!.split(";")[0];
+        const location = new URL(start.headers.get("location")!);
+        const returnTo = location.pathname + location.search;
+        const login = await fetch(origin + "/api/auth/login?" + new URLSearchParams({ returnTo }), { headers: { Cookie: "creativeone=" + alice }, redirect: "manual" });
+        assert.equal(login.headers.get("location"), returnTo);
+        const path = "requests/" + location.searchParams.get("request");
+        assert.equal((await web(path)).status, 404);
+        assert.equal((await web(path, "GET", undefined, cookie)).status, 200);
+        assert.equal((await web(path, "POST", { allow }, cookie, alice, "bad")).status, 403);
+        const approval = await web(path, "POST", { allow }, cookie);
+        assert.equal(approval.status, 200);
+        assert.equal((await web(path, "POST", { allow }, cookie)).status, 404);
+        const callback = new URL((await approval.json() as any).redirect);
+        assert.equal(callback.searchParams.get("state"), params.state);
+        if (!allow) { assert.equal(callback.searchParams.get("error"), "access_denied"); return; }
+        const exchange = { grant_type: "authorization_code", code: callback.searchParams.get("code")!, code_verifier, redirect_uri };
+        assert.equal((await token({ ...exchange, code_verifier: code_verifier.split("").reverse().join("") })).status, 400);
+        assert.equal((await token({ ...exchange, resource: origin + "/wrong" })).status, 400);
+        assert.equal((await token({ ...exchange, redirect_uri: "https://wrong.test/" })).status, 400);
+        const response = await token(exchange);
+        assert.equal(response.status, 200);
+        assert.equal((await token(exchange)).status, 400);
+        return await response.json() as any;
+    }
+    try {
+        const challenge = await fetch(endpoint, { headers: { Cookie: "creativeone=" + alice } });
+        assert.equal(challenge.status, 401);
+        assert.match(challenge.headers.get("www-authenticate")!, /oauth-protected-resource\/mcp/);
+        assert.equal((await (await fetch(origin + "/.well-known/oauth-protected-resource/mcp")).json() as any).resource, resource);
+        assert.equal((await (await fetch(origin + "/.well-known/oauth-authorization-server")).json() as any).issuer, origin);
+        assert.equal((await fetch(endpoint, { headers: { Origin: "https://bad.test" } })).status, 403);
+        assert.equal((await register("http://attacker.test/callback")).status, 400);
+        assert.equal((await authorize({ redirect_uri: "https://bad.test/" })).status, 400);
+        assert.equal((await authorize({ client_id: "https://127.0.0.1/private" })).status, 400);
+        assert.equal((await authorize({ client_id: "https://localhost/metadata" })).status, 400);
+        if (env.MCP_CLIENT_METADATA_ENABLED) {
+            const client_id = "https://client.example.test/mcp/client.json";
+            const internal = new Agent();
+            internal.dispatch = internal.dispatch.bind(internal);
+            const network = new MockAgent({ agent: internal });
+            network.disableNetConnect();
+            const route = () => network.get("https://client.example.test").intercept({ path: "/mcp/client.json" });
+            const metadata = { client_id, client_name: "Example", redirect_uris: ["http://127.0.0.1/callback"], token_endpoint_auth_method: "none" };
+            const headers = { headers: { "content-type": "application/json" } };
+            const dispatch = mock.method(Agent.prototype, "dispatch", network.dispatch.bind(network));
+            try {
+                route().reply(200, { ...metadata, client_id: "other" }, headers);
+                assert.equal((await authorize({ client_id })).status, 400);
+                route().reply(200, metadata, headers);
+                assert.equal((await authorize({ client_id })).status, 303);
+                network.assertNoPendingInterceptors();
+            } finally { dispatch.mock.restore(); await network.close(); }
+        }
+        const stale = await authorize();
+        const staleId = new URL(stale.headers.get("location")!).searchParams.get("request");
+        await db.query("UPDATE mcp_authorizations SET expires_at=now() WHERE id=$1", [staleId]);
+        assert.equal((await web("requests/" + staleId, "POST", { allow: true }, stale.headers.get("set-cookie")!.split(";")[0])).status, 404);
+        await issue(false);
+        const first = await issue(true);
+        const refresh = { grant_type: "refresh_token", refresh_token: first.refresh_token };
+        const rotated = await token(refresh);
+        assert.equal(rotated.status, 200);
+        const next = await rotated.json() as any;
+        assert.notEqual(next.refresh_token, first.refresh_token);
+        assert.equal((await probe(first.access_token)).status, 401);
+        assert.equal((await token(refresh)).status, 400);
+        assert.equal((await probe(next.access_token)).status, 401);
+        const { access_token } = await issue(true);
+        assert.equal((await fetch(base + "/me", { headers: { Authorization: "Bearer " + access_token } })).status, 401);
+        const chat = await connect(access_token);
+        assert.equal((await probe(pat, chat.transport.sessionId)).status, 404);
+        const native = await connect(pat, true);
+        const { models } = await chat.call("list_models");
+        const tools = (await chat.client.listTools()).tools.map(t => t.name);
+        assert.ok(tools.includes("confirm_action") && !tools.includes("upload_reference"));
+        const input = async (kind: string, connection = chat) => {
+            const model = models.find((m: any) => m.kind === kind).id;
+            const options = await connection.call("get_model_options", { model });
+            return { model, operationId: options.operationId, ...(kind === "music" ? { mode: "song", description: "晨光" } : { preset: options.model.defaultPreset, prompt: "晨光" }) };
+        };
+        const img = await input("image");
+        const preview = await chat.call("generate_image", img);
+        assert.equal(preview.status, "awaiting_confirmation");
+        const confirm = { previewId: preview.previewId, decision: "submit" };
+        await native.call("confirm_action", confirm, true);
+        await chat.call("get_job", { operationId: img.operationId }, true);
+        await chat.transport.terminateSession();
+        await chat.client.close();
+        const again = await connect(access_token);
+        const done = await Promise.all([0, 1].map(() => again.client.callTool({ name: "confirm_action", arguments: confirm })));
+        assert.equal(done.filter(r => !r.isError).length, 1);
+        await again.call("confirm_action", confirm, true);
+        const tasks = await db.query("SELECT id FROM generation_tasks WHERE integration_operation=$1", [img.operationId]);
+        assert.equal(tasks.rowCount, 1);
+        await executeMediaTask(tasks.rows[0].id);
+        const job = await again.call("get_job", { operationId: img.operationId });
+        assert.equal(job.status, "succeeded");
+        const link = await again.call("download_output", { operationId: img.operationId, outputId: job.outputs[0].id });
+        assert.equal((await fetch(link.url)).headers.get("content-type"), "image/png");
+        assert.equal((await native.call("generate_music", await input("music", again))).status, "queued");
+        const video = await input("video", again);
+        answer = "unchecked";
+        assert.equal((await native.call("generate_video", video)).status, "cancelled");
+        answer = "cancel";
+        assert.equal((await native.call("generate_video", video)).status, "cancelled");
+        const fallback = await native.call("generate_video", video);
+        assert.equal(fallback.status, "awaiting_confirmation");
+        assert.equal((await native.call("confirm_action", { previewId: fallback.previewId, decision: "cancel" })).status, "cancelled");
+        answer = "error";
+        const expired = await native.call("generate_video", video);
+        await db.query("UPDATE mcp_actions SET expires_at=now() WHERE id=$1", [expired.previewId]);
+        await native.call("confirm_action", { previewId: expired.previewId, decision: "submit" }, true);
+        answer = "accept";
+        assert.equal((await native.call("generate_video", video)).status, "queued");
+        const pending = await again.call("generate_image", { ...img, operationId: randomUUID() });
+        const grants = (await (await web("grants")).json() as any).grants;
+        assert.equal(grants.length, 1);
+        const path = "grants/" + grants[0].id;
+        assert.equal((await web(path, "DELETE", undefined, "", bob)).status, 404);
+        assert.equal((await web(path, "DELETE")).status, 200);
+        assert.equal((await probe(access_token, again.transport.sessionId)).status, 401);
+        assert.equal((await fetch(link.url)).status, 404);
+        assert.equal((await db.query("SELECT id FROM mcp_actions WHERE id=$1", [pending.previewId])).rowCount, 0);
+        const revoked = await issue(true);
+        assert.equal((await token({ token: revoked.refresh_token }, "revoke")).status, 200);
+        assert.equal((await probe(revoked.access_token)).status, 401);
+        await native.transport.terminateSession();
+        const invalid = () => register("http://bad.test/redirect");
+        for (let i = 2; i < 20; i++) assert.equal((await invalid()).status, 400);
+        assert.equal((await invalid()).status, 429);
+    } finally {
+        await Promise.all(clients.map(c => c.close()));
+        loginSites.set(host, site);
+        await db.query("UPDATE sessions SET origin=$1 WHERE user_id IN ($2,$3)", [site.origin, alice, bob]);
+        await db.query("DELETE FROM mcp_clients WHERE id=$1", [client_id]);
+    }
+}

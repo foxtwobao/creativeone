@@ -5,6 +5,7 @@ import { Copy, Eye, EyeOff, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { cloudSession } from "@/services/api/cloud";
 import { createMcpSetup, createPersonalAccessToken, fetchPersonalAccessTokens, revokePersonalAccessToken } from "@/services/api/personal-access-tokens";
+import { fetchMcpGrants, revokeMcpGrant } from "@/services/api/mcp";
 import { setupPrompt } from "./mcp-setup";
 
 const formatTime = (value: string) => new Date(value).toLocaleString("zh-CN");
@@ -19,6 +20,64 @@ async function copySetupText(text: Promise<string>) {
     }
 }
 
+function RemoteAccess({ origin }: { origin: string }) {
+    const { message } = App.useApp();
+    const copy = useCopyText();
+    const url = origin + "/mcp";
+    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。以后收到 awaiting_confirmation，展示预览和收费提示，等我明确答复再调用 confirm_action。`;
+    const query = useQuery({
+        queryKey: ["mcp-grants", cloudSession?.user.id], queryFn: ({ signal }) => fetchMcpGrants(signal),
+        refetchOnMount: "always", refetchOnWindowFocus: "always",
+    });
+    async function revoke(id: string) {
+        try {
+            await revokeMcpGrant(id);
+            message.success("已撤销连接");
+        } catch {
+            message.error("未能确认撤销结果，请刷新列表核对。");
+        } finally { void query.refetch(); }
+    }
+    return <>
+        {origin ? <section className="space-y-3">
+            <p className="leading-6">把说明发给 AI，再在浏览器里允许连接。无需安装，说明中不含令牌。</p>
+            <div className="flex items-center gap-2 rounded-lg bg-muted py-2 pl-3 pr-2">
+                <code className="min-w-0 flex-1 select-all break-all">{url}</code>
+                <Button type="text" aria-label="复制远程地址" icon={<Copy size={16} />} onClick={() => copy(url, "已复制远程地址")} />
+            </div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <details className="min-w-0 flex-1">
+                    <summary className="cursor-pointer leading-8 text-muted-foreground">查看配置说明</summary>
+                    <p className="mt-2 select-text break-words text-sm leading-6">{prompt}</p>
+                </details>
+                <Button type="primary" icon={<Copy size={15} />} onClick={() => copy(prompt, "已复制说明，不含凭据")}>复制给 AI</Button>
+            </div>
+            <p className="text-sm leading-6 text-muted-foreground">客户端需能访问本站。上传本机文件或自动保存作品到本机，请选「本地安装」。</p>
+        </section> : <p>请使用本站 HTTPS 地址打开此页，再复制远程配置。</p>}
+        <section className="space-y-2 border-t border-border pt-4">
+            <div className="flex items-center justify-between">
+                <h3 className="font-medium">已授权的客户端</h3>
+                <Button type="text" size="small" aria-label="刷新连接" icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void query.refetch()} />
+            </div>
+            <p className="text-sm leading-6 text-muted-foreground">授权有效期 30 天。生成可能收费，优先弹窗确认，没有弹窗时由 AI 在对话中确认。手动创建的个人令牌在「手动配置」中管理。</p>
+            {query.isPending ? <Spin size="small" /> : query.isError ? <p role="alert">无法读取授权列表<Button type="link" onClick={() => void query.refetch()}>重试</Button></p>
+                : !query.data.grants.length ? <p className="text-sm text-muted-foreground">暂未连接客户端</p>
+                : <ul className="thin-scrollbar max-h-[32dvh] divide-y divide-border overflow-y-auto">
+                    {query.data.grants.map(grant => <li key={grant.id} className="flex items-start gap-3 py-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                            <p className="break-all"><bdi>{grant.name}</bdi></p>
+                            <p className="break-all text-xs text-muted-foreground"><bdi>{grant.clientId}</bdi></p>
+                            <p className="text-xs text-muted-foreground">{formatTime(grant.createdAt)} 授权 · {formatTime(grant.expiresAt)} 到期</p>
+                        </div>
+                        <Popconfirm title="撤销此连接？" description="该授权及对应的下载链接将立即失效。" okText="撤销" cancelText="取消"
+                            okButtonProps={{ danger: true }} onConfirm={() => revoke(grant.id)}>
+                            <Button type="text" size="small" danger>撤销</Button>
+                        </Popconfirm>
+                    </li>)}
+                </ul>}
+        </section>
+    </>;
+}
+
 export default function McpAccessModal({ onClose }: { onClose: () => void }) {
     const { message } = App.useApp();
     const copyText = useCopyText();
@@ -26,10 +85,11 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
     const [creating, setCreating] = useState(false);
     const [secret, setSecret] = useState("");
     const [visible, setVisible] = useState(false);
-    const [mode, setMode] = useState("auto");
+    const [mode, setMode] = useState("remote");
     const [setup, setSetup] = useState<{ id: string; code: string }>();
     const origin = window.location.protocol === "https:" ? window.location.origin : "";
     const query = useQuery({
+        enabled: mode !== "remote",
         queryKey: ["personal-access-tokens", cloudSession?.user.id],
         queryFn: ({ signal }) => fetchPersonalAccessTokens(signal),
         refetchOnMount: "always",
@@ -100,8 +160,8 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
         <div data-canvas-shortcuts-ignore className="space-y-5 pt-2">
             {secret ? <>
                 <section className="space-y-3 border-t border-border pt-4">
-                    <h3 className="font-medium">在本机登录</h3>
-                    <p className="leading-6">运行 AI 给你的登录命令，只在终端提示时粘贴令牌。<strong>请勿发给 AI。</strong></p>
+                    <h3 className="font-medium">保存个人令牌</h3>
+                    <p className="leading-6">远程连接时将令牌保存在客户端的安全凭据设置中。本地安装时只在终端提示时粘贴令牌。<strong>请勿发给 AI。</strong></p>
                     <div className="flex items-center gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg bg-muted py-1 pl-3 pr-1">
                             <code className="min-w-0 flex-1 select-all break-all text-sm">{visible ? secret : "••••••••••••"}</code>
@@ -114,13 +174,14 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
                 </section>
                 <div className="flex justify-end"><Button onClick={() => setSecret("")}>完成</Button></div>
             </> : <>
+                <Segmented block value={mode} disabled={creating} onChange={setMode}
+                    options={[{ label: "远程连接", value: "remote" }, { label: "本地安装", value: "auto" }, { label: "手动配置", value: "manual" }]} />
+                {mode === "remote" ? <RemoteAccess origin={origin} /> : <>
                 <section className="space-y-3">
-                    <Segmented block value={mode} disabled={creating} onChange={setMode}
-                        options={[{ label: "让 AI 配置", value: "auto" }, { label: "手动配置", value: "manual" }]} />
                     {mode === "auto" ? <>
                         <p className="leading-6">将配置说明和授权码发给可信的 AI 客户端，即可安装并登录。已有登录只需更新时，点「仅复制说明」。</p>
                         <p className="text-sm leading-6 text-muted-foreground">授权码 10 分钟内有效，只能使用一次。拿到它的人可以授权设备使用你的创作额度，请勿公开分享。</p>
-                    </> : <p className="leading-6">可以先把不含授权码的安装说明发给 AI，再自己在终端登录。</p>}
+                    </> : <p className="leading-6">不支持浏览器授权时，可为远程地址单独配置 Bearer 令牌。也可复制下方本地安装说明，在终端登录。</p>}
                     {mode === "auto" && pending ? <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sm">等待兑换 · {formatTime(pending)} 到期</span>
                         <Button icon={<Copy size={15} />} onClick={copySetup} disabled={!query.isSuccess}>再次复制</Button>
@@ -167,6 +228,7 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
                             </li>)}
                         </ul>}
                 </section>
+                </>}
             </>}
         </div>
     </Modal>;

@@ -1,4 +1,4 @@
-import { Router, json, raw, type ErrorRequestHandler } from "express";
+import { Router, json, raw, type Response, type ErrorRequestHandler } from "express";
 import sharp from "sharp";
 import { fileTypeFromBuffer } from "file-type";
 import { randomUUID, createHash } from "node:crypto";
@@ -13,6 +13,7 @@ import { saveFile, fileUrl, storedFileInfo, assertReferenceImageSize, collectDel
 import { videoMetadata } from "./media-metadata.js";
 import { audioFileType } from "./audio.js";
 import { assertVideoDurations } from "./ai.js";
+import type { User } from "./auth.js";
 import { requireCreativeUser } from "./creative-user-auth.js";
 import { canonical, integrationModels, integrationRequest, integrationPath, type IntegrationSelection } from "./integration-models.js";
 
@@ -110,14 +111,14 @@ async function publicTask(task: any) {
     else if (status === "succeeded" && !files.length) errorCode = "output_unavailable";
     return { operationId: task.integration_operation, status, outputs: files.map(({ path, ...file }) => file), ...(errorCode ? { errorCode } : {}) };
 }
-integrationsRouter.get("/capabilities", async (_req, res) => {
-    const user = res.locals.user;
+export async function creativeCatalog(user: User) {
     if (!user.email_verified || !(await db.query("SELECT 1 FROM key_bindings WHERE user_id=$1 AND provider=$2", [user.id, modelProvider])).rowCount) throw new HttpError(403, "authorization_required");
     const models = (await integrationModels()).map(({ id, name, description, kind, parameters, constraints, inputs, presets, defaultPreset }) => ({ id, name, ...(description ? { description } : {}), kind, parameters, constraints, inputs, presets: presets.map(({ id, parameters }) => ({ id, parameters })), defaultPreset }));
-    res.json({ models, submission: { presetOnly: false, referenceMedia: true, referenceKinds: ["image", "video", "audio"], maxReferenceMediaBytes: env.MAX_MEDIA_BYTES, maxReferenceImageBytes: Math.min(env.MAX_MEDIA_BYTES, env.MAX_REFERENCE_IMAGE_BYTES) }, defaults: Object.fromEntries(["image", "video", "music"].flatMap(kind => { const model = models.find(m => m.kind === kind); return model ? [[kind, model.id]] : []; })) });
-});
-integrationsRouter.put("/jobs/:operationId", async (req, res) => {
-    const operation = z.uuid().parse(req.params.operationId), input = submission.parse(req.body), user = res.locals.user;
+    return { models, submission: { presetOnly: false, referenceMedia: true, referenceKinds: ["image", "video", "audio"], maxReferenceMediaBytes: env.MAX_MEDIA_BYTES, maxReferenceImageBytes: Math.min(env.MAX_MEDIA_BYTES, env.MAX_REFERENCE_IMAGE_BYTES) }, defaults: Object.fromEntries(["image", "video", "music"].flatMap(kind => { const model = models.find(m => m.kind === kind); return model ? [[kind, model.id]] : []; })) };
+}
+export async function submitCreativeJob(user: User, requestId: string, operation: string, body: unknown, expected?: { name: string; parameters: unknown }) {
+    z.uuid().parse(operation);
+    const input = submission.parse(body);
     const task = await transaction(async client => {
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
         const previous = await findTask(client, user.id, operation);
@@ -133,32 +134,40 @@ integrationsRouter.put("/jobs/:operationId", async (req, res) => {
         const model = (await integrationModels(client)).find(m => m.id === input.model && m.kind === input.kind);
         const preset = model?.presets.find(p => p.id === (input.preset ?? model.defaultPreset));
         if (!model || !preset) throw new HttpError(422, "selection_unavailable");
+        if (expected && (expected.name !== model.name || canonical(expected.parameters) !== canonical(preset.parameters))) throw new HttpError(409, "selection_changed");
         const selection = { ...preset.selection, references: await referenceUrls(client, user.id, input.references) };
         let snapshot;
         try {
             snapshot = integrationRequest(selection, input.prompt, input.parameters);
             if (selection.video) await assertVideoDurations(user.id, model.model, selection.video, selection.references, client);
         } catch { throw new HttpError(422, "invalid_parameters"); }
-        const key = await ensureKey(user, res.locals.requestId, { client });
+        const key = await ensureKey(user, requestId, { client });
         return (await client.query(`INSERT INTO generation_tasks(id,user_id,channel_id,group_id,model,capability,path,status,provider,request,title,integration_operation,integration_request,integration_config)
             VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,$12,$13) RETURNING *`, [randomUUID(), user.id, model.channel.id, key.group_id, model.model, model.channel.capability, integrationPath(selection), modelProvider, JSON.stringify(snapshot), input.prompt, operation, JSON.stringify({ ...input, preset: preset.id }), JSON.stringify(selection)])).rows[0];
     });
-    res.status(["pending", "running"].includes(task.status) ? 202 : 200).json(await publicTask(task));
-});
-integrationsRouter.get("/jobs/:operationId", async (req, res) => {
-    const task = await findTask(db, res.locals.user.id, String(req.params.operationId));
+    return publicTask(task);
+}
+export async function getCreativeJob(userId: string, operation: string) {
+    const task = await findTask(db, userId, operation);
     if (!task) throw new HttpError(404, "not_found");
-    res.json(await publicTask(task));
-});
-integrationsRouter.get("/jobs/:operationId/outputs/:id", async (req, res) => {
-    const task = await findTask(db, res.locals.user.id, String(req.params.operationId));
+    return publicTask(task);
+}
+export async function sendCreativeOutput(res: Response, userId: string, operation: string, outputId: string) {
+    const task = await findTask(db, userId, operation);
     if (!task) throw new HttpError(404, "not_found");
-    const file = (await outputs(task)).find(f => f.id === req.params.id);
+    const file = (await outputs(task)).find(f => f.id === outputId);
     if (!file) throw new HttpError(404, "not_found");
     res.setHeader("Content-Type", file.mimeType);
     res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.sendFile(file.path, error => { if (error && !res.headersSent) res.status(404).json({ error: { code: "not_found" } }); else if (error) res.end(); });
+}
+integrationsRouter.get("/capabilities", async (_req, res) => { res.json(await creativeCatalog(res.locals.user)); });
+integrationsRouter.put("/jobs/:operationId", async (req, res) => {
+    const job = await submitCreativeJob(res.locals.user, res.locals.requestId, req.params.operationId, req.body);
+    res.status(["queued", "running"].includes(job.status) ? 202 : 200).json(job);
 });
+integrationsRouter.get("/jobs/:operationId", async (req, res) => { res.json(await getCreativeJob(res.locals.user.id, req.params.operationId)); });
+integrationsRouter.get("/jobs/:operationId/outputs/:id", (req, res) => sendCreativeOutput(res, res.locals.user.id, req.params.operationId, req.params.id));
 integrationsRouter.use((_req, _res) => { throw new HttpError(404, "not_found"); });
 const errors: ErrorRequestHandler = (error, req, res, _next) => {
     let status = error instanceof HttpError ? error.status : error instanceof ZodError || error.type === "entity.parse.failed" ? 422 : error.type === "entity.too.large" ? 413 : 500;

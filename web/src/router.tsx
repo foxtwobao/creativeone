@@ -6,6 +6,7 @@ import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
 import UserLayout from "@/layouts/user-layout";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
+const McpAuthorizePage = lazyWithReload(() => import("@/pages/mcp-authorize"));
 const AssetsPage = lazyWithReload(() => import("@/pages/assets"));
 const CanvasPage = lazyWithReload(() => import("@/pages/canvas"));
 const CanvasProjectPage = lazyWithReload(() => import("@/pages/canvas/project"));
@@ -23,6 +24,7 @@ const AdminAgentPage = lazyWithReload(() => import("@/pages/admin/agent"));
 const PricingPage = lazyWithReload(() => import("@/pages/pricing"));
 
 export const router = createBrowserRouter([
+    { path: "/mcp-authorize", element: <Suspense fallback={<div className="p-6">加载中…</div>}><McpAuthorizePage /></Suspense> },
     {
         element: (
             <UserLayout>

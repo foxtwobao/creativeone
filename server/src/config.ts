@@ -5,6 +5,7 @@ const emptyAsUndefined = (value: unknown) => value === "" ? undefined : value;
 export const env = z.object({
     DATABASE_URL: z.string().min(1),
     APP_ORIGIN: z.url(),
+    MCP_CLIENT_METADATA_ENABLED: z.enum(["true", "false"]).default("true").transform(v => v === "true"),
     APP_ORIGINS: z.preprocess(emptyAsUndefined, z.string().min(1).optional()),
     APP_DOMAIN_SUFFIXES: z.string().default(""),
     RESELLER_APP_ID: z.string().regex(/^[a-z][a-z0-9_-]{0,49}$/).default("creativeone"),

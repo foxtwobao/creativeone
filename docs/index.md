@@ -43,7 +43,7 @@
 - [音频工作台与画布接入方案](/docs/progress/audio-integration-plan)
 - [Reseller 登录会话恢复交接说明](handoffs/reseller-session-recovery.md)
 - [CreativeONE 标准统一登录交接](handoffs/creativeone-one-auth.md)
-- [CreativeONE 本地 MCP 与个人访问令牌](../mcp/README.md)
+- [CreativeONE 远程与本地 MCP、浏览器授权和个人访问令牌](../mcp/README.md)
 - [BotONE 对接公共创作接口](handoffs/bot-creative-service-integration.md)
 - [Reseller 应用模型价格接口方案](handoffs/reseller-app-pricing.md)
 - [Changelog](/docs/progress/changelog)

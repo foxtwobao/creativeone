@@ -1,10 +1,42 @@
-# CreativeONE 本地 MCP
+# CreativeONE MCP
+
+## 远程连接（推荐）
+
+打开 CreativeONE 顶部「MCP 接入」→「远程连接」，点击「复制给 AI」。将说明交给支持 Streamable HTTP 的客户端，在浏览器里核对账号、客户端和回调地址后允许连接。说明不含凭据。客户端需要能访问站点并信任其 HTTPS 证书，内网站点还需要相应网络。已配置同名本地服务时，可先用不同名称试用。
+
+也可以手动添加。将下面的示例域名替换为本站域名，按使用的客户端选择一组命令。
+
+```bash
+# Codex
+codex mcp add creativeone --url https://creative.example.com/mcp
+codex mcp login creativeone
+
+# Claude Code
+claude mcp add --transport http creativeone https://creative.example.com/mcp
+claude mcp login creativeone
+
+# Antigravity CLI
+agy mcp add --type http creativeone https://creative.example.com/mcp
+```
+
+登录后先调用 `login` 和 `list_models` 验证。缺少浏览器授权支持时，可在「手动配置」创建个人令牌，通过客户端的凭据管理功能配置 Bearer 请求头。不要把令牌写入网址、对话或共享配置。OAuth 授权与个人令牌分别在「远程连接」和「手动配置」撤销，退出网页不会自动撤销。
+
+远程模式支持图片、视频、歌曲和纯音乐生成。调用 `get_model_options` 保留本次 `operationId`，可引用当前账号已有的素材或作品输出 ID。生成前先核对收费提示。没有可用表单时，客户端应先展示完整预览，等你明确答复后才调用 `confirm_action`。服务端无法独立核实对话中的答复，请只授权可信客户端。取消后若未看到弹窗，可明确回复「改用对话确认」，用原参数和操作 ID 再取预览。断线先用 `get_job` 查询原任务。`download_output` 返回有效期 10 分钟的私密链接，持有链接的人可下载，请勿公开。读写本机文件请用下方本地安装。
+
+### 服务端部署与授权
+
+- 代理将 `/mcp`、`/.well-known/oauth-authorization-server`、`/.well-known/oauth-protected-resource` 和 `/.well-known/oauth-protected-resource/mcp`、`/api/mcp/*` 转给 CreativeONE API，保留 Host、Authorization 与 MCP 会话头，关闭流式响应缓冲和敏感 URL 日志。`/mcp-authorize` 返回前端页面。多进程部署需让同一 MCP 会话到达同一实例，空闲 1 小时后重新连接。
+- OAuth 授权码使用 PKCE S256，登录复用本站网页会话，不需要在 IDONE 新增应用。浏览器授权请求、一次性授权码和操作预览分别有效 10 分钟。访问令牌有效 1 小时，每次刷新轮换凭据，授权最多 30 天，旧刷新凭据重放会撤销授权。
+- 默认支持公网 HTTPS 客户端元数据文档与动态注册。读取元数据限制为 5 秒、64 KiB，拒绝重定向、内网和保留地址。代理 DNS 返回保留地址时可设置 `MCP_CLIENT_METADATA_ENABLED=false`，lab Compose 覆盖文件已采用此设置。支持相应参数的 Codex 也可单次使用 `codex mcp login creativeone --oauth-client-registration dcr`。
+- 按来源 IP 限制动态注册每小时 20 次、授权每 15 分钟 100 次、换令牌及撤销各每 15 分钟 50 次。收到 429 后稍后重试。代理需覆盖外部传入的真实 IP 头，避免所有客户端共用代理 IP 配额。
+
+## 本地安装（stdio）
 
 支持本地 stdio MCP 的客户端可以启动这个进程。它通过 HTTPS 调用 CreativeONE 公共创作接口，使用当前登录用户的创作权限和额度。无需常驻画布网页、本地 Canvas Agent 或站内助手。此包支持图片、视频、歌曲和纯音乐，暂不提供配音或画布编辑。
 
 ## 让 AI 帮你配置
 
-登录 CreativeONE，打开顶部「MCP 接入」，点击「复制给 AI」，把整段文字发给可信的客户端，例如 Codex、Claude Code 或 Antigravity CLI。说明中包含本站安装包地址、校验值和一次性授权码，可在 10 分钟内自动完成安装和登录。请勿公开分享，拿到授权码的人可以抢先兑换并使用你的创作额度。
+登录 CreativeONE，打开顶部「MCP 接入」→「本地安装」，点击「复制给 AI」，把整段文字发给可信的客户端，例如 Codex、Claude Code 或 Antigravity CLI。说明中包含本站安装包地址、校验值和一次性授权码，可在 10 分钟内自动完成安装和登录。请勿公开分享，拿到授权码的人可以抢先兑换并使用你的创作额度。
 
 配套客户端的 `pair` 命令从标准输入读取授权码，向签发站点兑换一次并将个人令牌存入系统钥匙串。兑换不会向对话输出个人令牌。「再次复制」沿用原码，不会延长期限。过期未使用时重新复制即可。若兑换结果不明、登录失败或授权码意外泄露，在「我的授权」中检查并撤销对应记录，再重新配置。兑换成功后，个人令牌在撤销前持续有效。
 

@@ -10,7 +10,7 @@ import { initAnalytics } from "@/lib/analytics";
 import { initializeCloud, CloudError } from "@/services/api/cloud";
 import LoginPage from "@/pages/login";
 
-initAnalytics();
+if (window.location.pathname !== "/mcp-authorize") initAnalytics();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
