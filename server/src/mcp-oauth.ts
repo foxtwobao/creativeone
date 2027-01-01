@@ -2,7 +2,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { Router, json, urlencoded, type Request, type RequestHandler } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
-import { parse, serialize } from "cookie";
 import { z } from "zod";
 import { authorizationHandler, redirectUriMatches } from "@modelcontextprotocol/sdk/server/auth/handlers/authorize.js";
 import { clientRegistrationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/register.js";
@@ -23,10 +22,6 @@ export function siteOrigin(req: Request) {
     return site.origin;
 }
 const scopes = ["creative", "offline_access"];
-const cookieName = (origin: string, id: string) => (origin.startsWith("https:") ? "__Host-" : "") + "mcp-" + id;
-function browserCookie(origin: string, id: string, value: string) {
-    return serialize(cookieName(origin, id), value, { path: "/", httpOnly: true, sameSite: "lax", secure: origin.startsWith("https:"), maxAge: value ? 600 : 0 });
-}
 function newTokens(scope: string) {
     return { access_token: secret("access"), refresh_token: secret("refresh"), token_type: "Bearer", expires_in: 3600, scope };
 }
@@ -49,12 +44,12 @@ function provider(origin: string): OAuthServerProvider {
             checkResource(params.resource);
             if (params.scopes?.some(s => s && !scopes.includes(s))) throw new InvalidScopeError("Invalid scope");
             if (!validCallback(params.redirectUri) || !/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)) throw new InvalidRequestError("Invalid callback or PKCE challenge");
-            const id = randomUUID(), browser = secret("browser");
+            const id = randomUUID(), proof = secret("request");
             await db.query("DELETE FROM mcp_authorizations WHERE expires_at<=now()");
             await db.query(`INSERT INTO mcp_authorizations(id,origin,client_id,name,browser_hash,params,expires_at)
-                VALUES($1,$2,$3,$4,$5,$6,now()+interval '10 minutes')`, [id, origin, client.client_id, client.client_name, digest(browser), params]);
-            res.append("Set-Cookie", browserCookie(origin, id, browser));
-            res.redirect(303, origin + "/mcp-authorize?request=" + id);
+                VALUES($1,$2,$3,$4,$5,$6,now()+interval '10 minutes')`, [id, origin, client.client_id, client.client_name, digest(proof), params]);
+            // The fragment travels with the copied link, outside the consent page's HTTP request.
+            res.redirect(303, origin + "/mcp-authorize?request=" + id + "#" + proof);
         },
         async challengeForAuthorizationCode(client, code) {
             const row = (await db.query("SELECT params FROM mcp_authorizations WHERE " + validCode, [origin, client.client_id, digest(code)])).rows[0];
@@ -156,8 +151,7 @@ consentRouter.use((req, _res, next) => {
     next();
 });
 function browserRequest(req: Request) {
-    const id = requireUuid(req.params.id), origin = siteOrigin(req);
-    return [id, origin, digest(parse(req.headers.cookie || "")[cookieName(origin, id)] || "")];
+    return [requireUuid(req.params.id), siteOrigin(req), digest(req.get("X-MCP-Request") || "")];
 }
 const pending = "id=$1 AND origin=$2 AND browser_hash=$3 AND code_hash IS NULL AND expires_at>now()";
 consentRouter.get("/requests/:id", async (req, res) => {
@@ -172,7 +166,6 @@ consentRouter.post("/requests/:id", async (req, res) => {
         ? await db.query(`UPDATE mcp_authorizations SET code_hash=$4,user_id=$5,expires_at=now()+interval '10 minutes' WHERE ${pending} RETURNING params`, [...args, digest(code), res.locals.user.id])
         : await db.query("DELETE FROM mcp_authorizations WHERE " + pending + " RETURNING params", args)).rows[0];
     if (!row) throw new HttpError(404, "NOT_FOUND");
-    res.append("Set-Cookie", browserCookie(args[1], args[0], ""));
     const callback = new URL(row.params.redirectUri);
     callback.searchParams.set(allow ? "code" : "error", allow ? code : "access_denied");
     if (row.params.state !== undefined) callback.searchParams.set("state", row.params.state);

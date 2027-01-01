@@ -18,9 +18,9 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
     await db.query("UPDATE sessions SET origin=$1 WHERE user_id IN ($2,$3)", [origin, alice, bob]);
     const endpoint = origin + "/mcp";
     const oauth = origin + "/api/mcp/oauth/";
-    const web = (path: string, method = "GET", body?: object, cookie = "", user = alice, csrf = "csrf-" + user) =>
+    const web = (path: string, method = "GET", body?: object, proof = "", user = alice, csrf = "csrf-" + user) =>
         fetch(origin + "/api/mcp/" + path, {
-            method, headers: { Cookie: "creativeone=" + user + "; " + cookie, Origin: origin, "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+            method, headers: { Cookie: "creativeone=" + user, "X-MCP-Request": proof, Origin: origin, "X-CSRF-Token": csrf, "Content-Type": "application/json" },
             body: body && JSON.stringify(body),
         });
     const register = (uri: string) => fetch(oauth + "register", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -58,18 +58,28 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
     async function issue(allow: boolean) {
         const start = await authorize();
         assert.equal(start.status, 303);
-        const cookie = start.headers.get("set-cookie")!.split(";")[0];
+        assert.equal(start.headers.has("set-cookie"), false);
         const location = new URL(start.headers.get("location")!);
-        const returnTo = location.pathname + location.search;
+        const proof = location.hash.slice(1);
+        assert.ok(proof);
+        const returnTo = location.pathname + location.search + location.hash;
         const login = await fetch(origin + "/api/auth/login?" + new URLSearchParams({ returnTo }), { headers: { Cookie: "creativeone=" + alice }, redirect: "manual" });
         assert.equal(login.headers.get("location"), returnTo);
         const path = "requests/" + location.searchParams.get("request");
         assert.equal((await web(path)).status, 404);
-        assert.equal((await web(path, "GET", undefined, cookie)).status, 200);
-        assert.equal((await web(path, "POST", { allow }, cookie, alice, "bad")).status, 403);
-        const approval = await web(path, "POST", { allow }, cookie);
+        assert.equal((await fetch(origin + "/api/mcp/" + path, { headers: { "X-MCP-Request": proof } })).status, 401);
+        assert.equal((await web(path, "POST", { allow }, "wrong")).status, 404);
+        // An initial view or reload in Bob's browser must not reserve the request for Bob.
+        for (const user of [bob, bob, alice]) {
+            const view = await web(path, "GET", undefined, proof, user);
+            assert.equal(view.status, 200);
+            assert.equal((await view.json() as any).clientId, client_id);
+        }
+        assert.equal((await web(path, "POST", { allow }, proof, alice, "csrf-" + bob)).status, 403);
+        const approval = await web(path, "POST", { allow }, proof);
         assert.equal(approval.status, 200);
-        assert.equal((await web(path, "POST", { allow }, cookie)).status, 404);
+        assert.equal((await web(path, "GET", undefined, proof, bob)).status, 404);
+        assert.equal((await web(path, "POST", { allow: !allow }, proof, bob)).status, 404);
         const callback = new URL((await approval.json() as any).redirect);
         assert.equal(callback.searchParams.get("state"), params.state);
         if (!allow) { assert.equal(callback.searchParams.get("error"), "access_denied"); return; }
@@ -111,12 +121,19 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
                 network.assertNoPendingInterceptors();
             } finally { dispatch.mock.restore(); await network.close(); }
         }
-        const stale = await authorize();
-        const staleId = new URL(stale.headers.get("location")!).searchParams.get("request");
+        const stale = new URL((await authorize()).headers.get("location")!);
+        const staleId = stale.searchParams.get("request");
         await db.query("UPDATE mcp_authorizations SET expires_at=now() WHERE id=$1", [staleId]);
-        assert.equal((await web("requests/" + staleId, "POST", { allow: true }, stale.headers.get("set-cookie")!.split(";")[0])).status, 404);
+        assert.equal((await web("requests/" + staleId, "GET", undefined, stale.hash.slice(1))).status, 404);
+        assert.equal((await web("requests/" + staleId, "POST", { allow: true }, stale.hash.slice(1))).status, 404);
+        const race = new URL((await authorize()).headers.get("location")!);
+        const pathForRace = "requests/" + race.searchParams.get("request");
+        const decisions = await Promise.all([alice, bob].map(user =>
+            web(pathForRace, "POST", { allow: user === alice }, race.hash.slice(1), user)));
+        assert.deepEqual(decisions.map(response => response.status).sort(), [200, 404]);
         await issue(false);
         const first = await issue(true);
+        assert.equal((await db.query("SELECT user_id FROM mcp_grants WHERE client_id=$1", [client_id])).rows[0].user_id, alice);
         const refresh = { grant_type: "refresh_token", refresh_token: first.refresh_token };
         const rotated = await token(refresh);
         assert.equal(rotated.status, 200);

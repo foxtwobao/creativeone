@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { McpCopyLink } from "@/pages/mcp-authorize/copy-link";
 
 export default function LoginPage({ error }: { error?: string }) {
+    const mcp = window.location.pathname === "/mcp-authorize" && window.location.hash && new URLSearchParams(window.location.search).has("request");
     const [starting, setStarting] = useState(false);
     useEffect(() => {
         const reset = () => setStarting(false);
@@ -19,9 +21,10 @@ export default function LoginPage({ error }: { error?: string }) {
         <section className="flex w-full max-w-sm flex-col gap-6 text-center">
             <img src="/logo.svg" alt="" className="mx-auto size-12" />
             <h1 className="text-2xl font-semibold">登录画布ONE</h1>
-            <p className="text-sm text-muted-foreground">登录账号，在不同设备继续你的创作。</p>
+            <p className="text-sm text-muted-foreground">{mcp ? "登录后核对账号和客户端，再决定是否允许连接。" : "登录账号，在不同设备继续你的创作。"}</p>
             {error ? <p role="alert" className="text-sm text-red-500">{error}</p> : null}
             <button disabled={starting} onClick={() => start(false)} className="block w-full rounded-xl bg-foreground px-5 py-3 text-background! disabled:opacity-50">{starting ? "正在登录…" : "登录"}</button>
+            {mcp && <McpCopyLink disabled={starting} />}
             <div className="flex flex-wrap justify-center gap-x-6 gap-y-2">
                 <button disabled={starting} onClick={() => start(true)} className="text-sm! text-muted-foreground! disabled:opacity-50">注册账号</button>
                 <button className="text-sm! text-muted-foreground!" onClick={() => {
