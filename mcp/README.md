@@ -1,14 +1,14 @@
 # CreativeONE 本地 MCP
 
-Codex 和 Claude Code 以 stdio 启动这个进程。它通过 HTTPS 调用 CreativeONE 公共创作接口，使用当前登录用户的创作权限和额度。无需常驻画布网页、本地 Canvas Agent 或站内助手。此包支持图片、视频、歌曲和纯音乐，暂不提供配音或画布编辑。
+支持本地 stdio MCP 的客户端可以启动这个进程。它通过 HTTPS 调用 CreativeONE 公共创作接口，使用当前登录用户的创作权限和额度。无需常驻画布网页、本地 Canvas Agent 或站内助手。此包支持图片、视频、歌曲和纯音乐，暂不提供配音或画布编辑。
 
 ## 让 AI 帮你配置
 
-登录 CreativeONE，打开顶部「MCP 接入」，点击「复制给 AI」，把整段文字发给可信的本机 Codex 或 Claude Code。说明中包含本站安装包地址、校验值和一次性授权码，可在 10 分钟内自动完成安装和登录。请勿公开分享，拿到授权码的人可以抢先兑换并使用你的创作额度。
+登录 CreativeONE，打开顶部「MCP 接入」，点击「复制给 AI」，把整段文字发给可信的客户端，例如 Codex、Claude Code 或 Antigravity CLI。说明中包含本站安装包地址、校验值和一次性授权码，可在 10 分钟内自动完成安装和登录。请勿公开分享，拿到授权码的人可以抢先兑换并使用你的创作额度。
 
 配套客户端的 `pair` 命令从标准输入读取授权码，向签发站点兑换一次并将个人令牌存入系统钥匙串。兑换不会向对话输出个人令牌。「再次复制」沿用原码，不会延长期限。过期未使用时重新复制即可。若兑换结果不明、登录失败或授权码意外泄露，在「我的授权」中检查并撤销对应记录，再重新配置。兑换成功后，个人令牌在撤销前持续有效。
 
-只想让 AI 安装时，点「仅复制说明」。随后选择「手动配置」创建个人令牌，只粘贴到自己终端的隐藏输入处。不要将长期令牌或含明文的截图发到对话中。
+已登录的客户端更新时，点「仅复制说明」，把整段交给运行 MCP 的客户端并重新加载服务。更新同站点的程序无需重新授权。要手动登录，选择「手动配置」创建个人令牌，只粘贴到自己终端的隐藏输入处。不要将长期令牌或含明文的截图发到对话中。
 
 ## 手动接入
 
@@ -48,7 +48,7 @@ NODE_BIN="$(command -v node)"
 
 ## 注册 MCP
 
-以下命令沿用上面同一终端的变量。只在信任的客户端和项目中启用。上传和收费生成依赖 MCP 表单确认，请关闭自动代答这类表单的钩子。客户端无法确认时不会提交。
+以下命令沿用上面同一终端的变量。只在信任的客户端和项目中启用，请关闭自动代答确认表单的钩子。执行远程命令时，程序、工作目录和系统钥匙串都需要在实际运行 MCP 的机器上可用。
 
 ### Codex
 
@@ -72,6 +72,26 @@ claude mcp add --transport stdio \
 
 重开对话后用 `/mcp` 检查工具。先试「检查 CreativeONE 登录账号，列出可用的视频模型及参考素材限制，不提交生成」。客户端显示的 MCP OAuth 状态无法反映本机钥匙串的登录结果。更新环境变量后需同步修改客户端配置。
 
+### Antigravity CLI
+
+```bash
+agy mcp add --env "CREATIVEONE_ORIGIN=$CREATIVEONE_ORIGIN" \
+  --env "CREATIVEONE_WORKSPACE=$CREATIVEONE_WORKSPACE" \
+  creativeone -- "$NODE_BIN" --use-system-ca "$MCP_ENTRY"
+```
+
+### 上传和生成的确认方式
+
+在 MCP 启动环境中通过 `CREATIVEONE_CONFIRMATION` 选择，所有客户端共用相同规则。
+
+- `auto`（默认）优先使用客户端原生表单。没有表单、表单调用异常或未返回确认值时只生成对话预览。明确拒绝或未勾选时停止。
+- `form` 只接受原生表单勾选确认，无法显示表单时不执行，适合不允许 AI 代为确认的环境。
+- `chat` 直接在对话中预览。适合远程终端或经常无法显示原生表单的客户端。
+
+如果没有看到弹窗但客户端返回了取消，本次操作就此停止。默认模式下可回复「改用对话确认」，在同一连接用原操作 ID 和参数或同一素材路径再次发起，只获取预览。看到预览后再决定是否同意。客户端自身的工具权限仍然有效。
+
+对话确认依赖 AI 如实转达你的选择，MCP 无法独立验证用户回复。收到 `awaiting_confirmation` 时还没有上传或生成。展示站点、账号、文件或创作详情和收费提示后，必须等待用户的新回复，禁止把原始创作要求当作确认。更改内容时重新预览。预览仅在当前 MCP 进程中保存，同一操作或文件的新预览替代旧预览。确认、取消、提交失败或进程结束后原编号失效。若结果不明，先查原任务，不要再次提交。
+
 ### 可选的 IDONE 设备登录
 
 仅供已经获准设备登录的公开客户端使用。显式设置 `CREATIVEONE_MCP_CLIENT_ID` 后切换到此模式，并须提供 `IDONE_ISSUER`。默认使用根发现文档，应用专属 Discovery 用同源的 `IDONE_DISCOVERY_URL` 指定。将这些变量同时传给终端和客户端的 `--env`，无需个人令牌。不要填写网站机密客户端或 Client Secret。
@@ -88,6 +108,7 @@ claude mcp add --transport stdio \
 | `upload_reference` | 指定 `path`，确认后上传原始文件，返回素材 ID |
 | `generate_image`、`generate_video` | 传 `operationId`、`model`、`preset`、`prompt`，可选 `parameters` 和按顺序排列的 `references` ID 数组 |
 | `generate_music` | 传 `operationId`、`model`、`mode`（song 或 instrumental）与 `description`。描述中可包含歌词 |
+| `confirm_action` | 对话预览后使用原 `previewId`，用户明确同意时传 `decision: "submit"`，拒绝时传 `decision: "cancel"`。严格表单模式不提供此工具 |
 | `get_job` | 使用原 `operationId` 获取状态和全部可用输出 |
 | `download_output` | 使用 `operationId`、`outputId`、`path` 保存单个作品，多个输出分别下载 |
 

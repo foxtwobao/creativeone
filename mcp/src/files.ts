@@ -25,13 +25,19 @@ async function localPath(root: string, path: string, createParents: boolean) {
 
 export async function openReference(root: string, path: string, limits: { maxReferenceImageBytes: number; maxReferenceMediaBytes: number }) {
     const file = await localPath(root, path, false);
-    if (!(await lstat(file)).isFile()) throw new UserError("仅可上传普通文件");
+    const initial = await lstat(file, { bigint: true });
+    if (!initial.isFile()) throw new UserError("仅可上传普通文件");
     const body = await openAsBlob(file);
     if (!(body.size <= limits.maxReferenceMediaBytes)) throw new UserError("参考素材超过服务端大小限制");
     const mimeType = (await fileTypeFromBlob(body).catch(() => undefined))?.mime;
     if (!mimeType || !/^(image|video|audio)\//.test(mimeType)) throw new UserError("仅可上传图片、视频或音频");
     if (mimeType.startsWith("image/") && !(body.size <= limits.maxReferenceImageBytes)) throw new UserError("参考图片超过服务端大小限制");
-    return { body: body.slice(0, body.size, mimeType), mimeType, path: file };
+    async function verify() {
+        const current = await lstat(await localPath(root, path, false), { bigint: true });
+        if (!current.isFile() || current.dev !== initial.dev || current.ino !== initial.ino || current.ctimeNs !== initial.ctimeNs)
+            throw new UserError("确认期间素材发生变化，未上传。请重新选择文件");
+    }
+    return { body: body.slice(0, body.size, mimeType), mimeType, path: file, verify };
 }
 
 // 仅允许媒体文件后缀，避免脚本、配置文件和可执行的 SVG。优先选择常用扩展名。
