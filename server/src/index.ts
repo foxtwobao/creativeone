@@ -22,6 +22,7 @@ import { adminTasksRouter } from "./admin-tasks.js";
 import { accountPricingRouter } from "./account-pricing.js";
 import { announcementsRouter } from "./announcements.js";
 import { integrationsRouter } from "./integrations.js";
+import { exchangeSetupCode, personalTokensRouter } from "./personal-access-tokens.js";
 import { agentRouter } from "./agent/routes.js";
 import { startAgentWorker } from "./agent/worker.js";
 
@@ -36,8 +37,10 @@ app.use("/api", publicMediaRouter);
 app.use("/api/auth/reseller/callback", resellerCallbackRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/integrations/v1", integrationsRouter);
+app.post("/api/mcp/setup/exchange", express.json({ limit: env.MAX_JSON_BYTES }), exchangeSetupCode);
 app.use("/api", requireUser, csrf);
 app.use("/api", (req, res, next) => req.method === "PUT" && req.path.startsWith("/files/") ? next() : express.json({ limit: env.MAX_JSON_BYTES })(req, res, next));
+app.use("/api/personal-access-tokens", personalTokensRouter);
 app.use("/api", resellerRouter, channelRouter, videoPresetsRouter, imagePresetsRouter, accountPricingRouter, announcementsRouter, adminTasksRouter, promptsRouter, historyRouter, businessRouter, storageRouter, aiRouter, agentRouter);
 app.use("/api", (_req, _res) => { throw new HttpError(404, "NOT_FOUND"); });
 const errors: ErrorRequestHandler = (error, _req, res, _next) => {

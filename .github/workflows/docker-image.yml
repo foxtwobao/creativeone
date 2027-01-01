@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - "web/**"
+      - "mcp/**"
       - "server/**"
       - "deploy/**"
       - "docker-compose*.yml"

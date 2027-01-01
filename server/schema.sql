@@ -13,6 +13,14 @@ CREATE TABLE IF NOT EXISTS sessions (
     id_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id),
     csrf text NOT NULL, expires_at timestamptz NOT NULL
 );
+CREATE TABLE IF NOT EXISTS personal_access_tokens (
+    id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name text NOT NULL, token_hash text NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz
+);
+ALTER TABLE personal_access_tokens ADD COLUMN IF NOT EXISTS setup_expires_at timestamptz;
+ALTER TABLE personal_access_tokens ADD COLUMN IF NOT EXISTS setup_origin text;
+CREATE INDEX IF NOT EXISTS personal_access_tokens_owner ON personal_access_tokens(user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS login_flows (
     id_hash text PRIMARY KEY, state text NOT NULL, nonce text NOT NULL,
     verifier text NOT NULL, expires_at timestamptz NOT NULL

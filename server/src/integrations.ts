@@ -20,6 +20,10 @@ const submission = z.object({ kind: z.enum(["image", "video", "music"]), model: 
 const authorizationCodes = new Set(["APP_USER_LOGIN_REQUIRED", "APP_USER_AUTHORIZATION_REQUIRED", "EMAIL_NOT_VERIFIED"]);
 export const integrationsRouter = Router();
 integrationsRouter.use(requireCreativeUser);
+integrationsRouter.get("/me", (_req, res) => {
+    const user = res.locals.user;
+    res.json({ id: user.id, name: user.display_name || user.username || user.id });
+});
 integrationsRouter.post("/references", raw({ type: () => true, limit: env.MAX_MEDIA_BYTES }), async (req, res) => {
     if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(422, "invalid_reference_media");
     const type = await fileTypeFromBuffer(req.body).catch(() => undefined);
