@@ -4,13 +4,9 @@ import { getProvider, requireUser, csrf } from "./auth.js";
 import { db } from "./db.js";
 import { env } from "./config.js";
 import { HttpError } from "./http.js";
+import { personalTokenPrefix, personalTokenUser, setupCodePrefix } from "./personal-access-tokens.js";
 
-// Only public creation routes accept a user Access Token; browser routes keep Cookie + CSRF.
-export const requireCreativeUser: RequestHandler = async (req, res, next) => {
-    const authorization = req.get("Authorization");
-    if (authorization === undefined) return requireUser(req, res, error => error ? next(error) : csrf(req, res, next));
-    const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
-    if (!token) throw new HttpError(401, "authentication_required");
+async function idoneUser(token: string) {
     let config: oidc.Configuration;
     try { config = await getProvider(); }
     catch { throw new HttpError(503, "authentication_unavailable"); }
@@ -30,6 +26,16 @@ export const requireCreativeUser: RequestHandler = async (req, res, next) => {
     if (info.iss !== env.IDONE_ISSUER) throw new HttpError(401, "authentication_required");
     const user = (await db.query("SELECT * FROM users WHERE issuer=$1 AND subject=$2", [env.IDONE_ISSUER, info.sub])).rows[0];
     if (!user) throw new HttpError(403, "authorization_required");
+    return user;
+}
+
+export const requireCreativeUser: RequestHandler = async (req, res, next) => {
+    const authorization = req.get("Authorization");
+    if (authorization === undefined) return requireUser(req, res, error => error ? next(error) : csrf(req, res, next));
+    const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
+    if (!token || token.startsWith(setupCodePrefix)) throw new HttpError(401, "authentication_required");
+    // Never forward a CreativeONE credential to UserInfo, even after revocation.
+    const user = token.startsWith(personalTokenPrefix) ? await personalTokenUser(token) : await idoneUser(token);
     if (req.get("X-Expected-User") && req.get("X-Expected-User") !== user.id) throw new HttpError(409, "account_changed");
     res.locals.user = user;
     next();

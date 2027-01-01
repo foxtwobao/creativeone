@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createFile } from "mp4box";
 
 const database = process.env.TEST_DATABASE_URL;
-test("Public creation: user sessions, CSRF, durable replay and recovery", { skip: !database }, async () => {
+test("Public creation: user sessions, CSRF, durable replay and recovery", { skip: !database }, async t => {
     assert.ok(new URL(database!).pathname.endsWith("_test"), "Requires isolated *_test database");
     const media = await mkdtemp(join(tmpdir(), "creativeone-public-test-"));
     Object.assign(process.env, { DATABASE_URL: database, IDONE_DISCOVERY_URL: "", IDONE_ALLOW_HTTP: "false", APP_DOMAIN_SUFFIXES: "", APP_ORIGIN: "http://localhost:3001", APP_ORIGINS: '["http://localhost:3001"]', IDONE_ISSUER: "https://idone.test", IDONE_CLIENT_ID: "test", IDONE_CLIENT_SECRET: "test", ADMIN_SUBJECTS: "admin", ENHANCER_BASE_URL: "https://enhancer.test", ENHANCER_APP_CREDENTIAL: "test", TOKENONE_BASE_URL: "https://tokenone.test", MEDIA_DIR: media });
@@ -79,7 +79,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
     await new Promise<void>(resolve => server.once("listening", resolve));
     const base = `http://127.0.0.1:${(server.address() as any).port}/api/integrations/v1`;
     loginSites.set(new URL(base).host, { origin: "http://localhost:3001" });
-    const call = (path: string, method = "GET", body?: any, user = alice, csrfToken = `csrf-${user}`) => nativeFetch(base + path, {
+    const call = (path: string, method = "GET", body?: any, user = alice, csrfToken = `csrf-${user}`) => nativeFetch(path.startsWith("/api/") ? new URL(path, base) : base + path, {
         method, headers: { Cookie: `creativeone=${user}`, Origin: "http://localhost:3001", "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -136,9 +136,112 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal((await bearer("/capabilities", "GET", undefined, "unknown-user")).status, 403);
         assert.equal((await nativeFetch(base + "/capabilities", { headers: { Authorization: "Basic invalid", Cookie: `creativeone=${alice}` } })).status, 401, "bad Authorization cannot fall back to a valid Cookie");
         assert.equal((await bearer("/capabilities")).status, 200);
+        const management = "/api/personal-access-tokens";
+        const beforePersonal = userinfoRequests.length;
+        await t.test("MCP setup codes are site-bound, single-use and revocable before and after exchange", async () => {
+            const setup = management + "/setup";
+            const issue = async () => {
+                const response = await call(setup, "POST", { name: "  Codex  " });
+                assert.equal(response.status, 201);
+                assert.match(response.headers.get("Cache-Control")!, /no-store/);
+                const data = await response.json() as any;
+                assert.deepEqual(Object.keys(data).sort(), ["code", "token"]);
+                assert.match(data.code, /^co_setup_[A-Za-z0-9_-]{43}$/);
+                return data;
+            };
+            const exchange = (body: object, headers: Record<string, string> = {}) => nativeFetch(new URL("/api/mcp/setup/exchange", base), {
+                method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+            });
+            assert.equal((await nativeFetch(new URL(setup, base), { method: "POST" })).status, 401);
+            assert.equal((await call(setup, "POST", { name: "AI" }, alice, "invalid")).status, 403);
+            assert.equal((await call(setup, "POST", { name: "AI", userId: bob })).status, 400);
+            const revoked = await issue();
+            assert.equal((await call(`${management}/${revoked.token.id}`, "DELETE")).status, 200);
+            assert.equal((await exchange({ code: revoked.code })).status, 401);
+            const expired = await issue();
+            await db.query("UPDATE personal_access_tokens SET setup_expires_at=now()-interval '1 second' WHERE id=$1", [expired.token.id]);
+            assert.equal((await exchange({ code: expired.code })).status, 401);
+            assert.deepEqual(await (await call(management)).json(), { tokens: [] });
+
+            const { token, code } = await issue();
+            assert.deepEqual(token, { id: token.id, name: "Codex", createdAt: token.createdAt, lastUsedAt: null, setupExpiresAt: token.setupExpiresAt });
+            assert.equal(Date.parse(token.setupExpiresAt) - Date.parse(token.createdAt), 10 * 60 * 1000);
+            const stored = async () => (await db.query("SELECT * FROM personal_access_tokens WHERE id=$1", [token.id])).rows[0];
+            const pending = await stored();
+            assert.equal(pending.token_hash, createHash("sha256").update(code).digest("hex"));
+            assert.equal(pending.setup_origin, "http://localhost:3001");
+            assert.ok(!JSON.stringify(pending).includes(code));
+            assert.deepEqual(await (await call(management)).json(), { tokens: [token] });
+            assert.deepEqual(await (await call(management, "GET", undefined, bob)).json(), { tokens: [] });
+            assert.equal((await call(`${management}/${token.id}`, "DELETE", undefined, bob)).status, 404);
+            assert.equal((await bearer("/me", "GET", undefined, code)).status, 401);
+            assert.equal((await exchange({ code, userId: bob })).status, 400);
+            assert.equal((await exchange({ code }, { Cookie: `creativeone=${bob}` })).status, 401);
+            assert.equal((await exchange({ code }, { Authorization: "Bearer idone-bob" })).status, 401);
+            const host = new URL(base).host, site = loginSites.get(host)!;
+            loginSites.set(host, { origin: "http://localhost:3002" });
+            try { assert.equal((await exchange({ code })).status, 401); }
+            finally { loginSites.set(host, site); }
+
+            const attempts = await Promise.all([exchange({ code }), exchange({ code })]);
+            assert.deepEqual(attempts.map(r => r.status).sort(), [200, 401]);
+            const success = attempts.find(r => r.ok)!;
+            assert.match(success.headers.get("Cache-Control")!, /no-store/);
+            const result = await success.json() as any;
+            assert.deepEqual(Object.keys(result).sort(), ["secret", "user"]);
+            assert.deepEqual(result.user, { id: alice, name: alice });
+            assert.match(result.secret, /^co_pat_[A-Za-z0-9_-]{43}$/);
+            const rejection = await attempts.find(r => !r.ok)!.text();
+            assert.ok(!rejection.includes(code) && !rejection.includes(result.secret));
+            const active = await stored();
+            assert.equal(active.token_hash, createHash("sha256").update(result.secret).digest("hex"));
+            assert.equal(active.setup_origin, null);
+            assert.ok(!JSON.stringify(active).includes(result.secret));
+            assert.deepEqual(await (await call(management)).json(), { tokens: [{ ...token, setupExpiresAt: null }] });
+            assert.equal((await exchange({ code: result.secret })).status, 401);
+            assert.equal((await exchange({ code })).status, 401);
+            assert.equal((await bearer("/me", "GET", undefined, code)).status, 401);
+            assert.deepEqual(await (await bearer("/me", "GET", undefined, result.secret)).json(), result.user);
+            assert.equal((await call(`${management}/${token.id}`, "DELETE", undefined, bob)).status, 404);
+            assert.equal((await call(`${management}/${token.id}`, "DELETE")).status, 200);
+            assert.equal((await bearer("/me", "GET", undefined, result.secret)).status, 401);
+            assert.equal(userinfoRequests.length, beforePersonal, "neither credential can be sent to IDONE");
+        });
+        assert.equal((await call(management, "POST", { name: "CLI" }, alice, "invalid")).status, 403);
+        assert.equal((await call(management, "POST", { name: " " })).status, 400);
+        assert.equal((await call(management, "POST", { name: "CLI", userId: bob })).status, 400);
+        const created = await call(management, "POST", { name: "  CLI  " });
+        assert.equal(created.status, 201);
+        assert.match(created.headers.get("Cache-Control")!, /no-store/);
+        const { token, secret } = await created.json() as any;
+        assert.match(secret, /^co_pat_/);
+        assert.deepEqual(token, { id: token.id, name: "CLI", createdAt: token.createdAt, lastUsedAt: null, setupExpiresAt: null });
+        const stored = (await db.query("SELECT * FROM personal_access_tokens WHERE id=$1", [token.id])).rows[0];
+        assert.equal(stored.token_hash, createHash("sha256").update(secret).digest("hex"));
+        assert.ok(!JSON.stringify(stored).includes(secret));
+        assert.deepEqual(await (await call(management)).json(), { tokens: [token] });
+        assert.deepEqual(await (await call(management, "GET", undefined, bob)).json(), { tokens: [] });
+        assert.equal((await call(`${management}/${token.id}`, "DELETE", undefined, bob)).status, 404);
+        assert.equal((await call(`${management}/${token.id}`, "DELETE", undefined, alice, "invalid")).status, 403);
+        const auth = { Authorization: `Bearer ${secret}` };
+        for (const path of [management, "/api/auth/me", "/api/admin/users"]) {
+            assert.equal((await nativeFetch(new URL(path, base), { headers: auth })).status, 401);
+        }
+        assert.equal((await nativeFetch(new URL(management, base), { headers: { ...auth, Cookie: `creativeone=${alice}` } })).status, 403);
+        assert.equal((await nativeFetch(base + "/me", { headers: { ...auth, "X-Expected-User": bob } })).status, 409);
+        assert.deepEqual(await (await bearer("/me", "GET", undefined, secret)).json(), { id: alice, name: alice });
+        await db.query("UPDATE users SET email_verified=false WHERE id=$1", [alice]);
+        assert.equal((await bearer("/capabilities", "GET", undefined, secret)).status, 403);
+        await db.query("UPDATE users SET email_verified=true WHERE id=$1", [alice]);
+        assert.equal((await bearer("/capabilities", "GET", undefined, secret)).status, 200);
+        const used = (await (await call(management)).json() as any).tokens[0];
+        assert.ok(Date.parse(used.lastUsedAt) >= Date.parse(token.createdAt));
+        assert.deepEqual(used, { ...token, lastUsedAt: used.lastUsedAt });
+        assert.equal((await bearer("/me", "GET", undefined, "co_pat_invalid")).status, 401);
+        assert.equal(userinfoRequests.length, beforePersonal, "personal credentials never reach IDONE");
         assert.equal(keys, 0, "bearer capability reads do not ensure a key");
-        const responses = await Promise.all([call(`/jobs/${operation}`, "PUT", body), bearer(`/jobs/${operation}`, "PUT", body)]);
-        assert.deepEqual(responses.map(r => r.status), [202, 202]);
+        const responses = await Promise.all([call(`/jobs/${operation}`, "PUT", body), bearer(`/jobs/${operation}`, "PUT", body), bearer(`/jobs/${operation}`, "PUT", body, secret)]);
+        assert.deepEqual(responses.map(r => r.status), [202, 202, 202]);
         const task = (await db.query("SELECT * FROM generation_tasks WHERE user_id=$1", [alice])).rows[0];
         assert.equal((await db.query("SELECT count(*) FROM generation_tasks WHERE user_id=$1", [alice])).rows[0].count, "1");
         assert.equal((await call(`/jobs/${operation}`, "PUT", { ...body, prompt: "不同正文" })).status, 409);
@@ -151,6 +254,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal((await (await nativeFetch(base + "/capabilities")).json() as any).error.code, "authentication_required");
         await db.query("UPDATE sessions SET expires_at=now()-interval '1 second' WHERE user_id=$1", [alice]);
         assert.equal((await call(`/jobs/${operation}`)).status, 401);
+        assert.equal((await bearer(`/jobs/${operation}`, "GET", undefined, secret)).status, 200);
         await db.query("UPDATE sessions SET expires_at=now()+interval '1 day' WHERE user_id=$1", [alice]);
         assert.equal((await call(`/jobs/${operation}`, "PUT", body)).status, 202);
         const secondSession = randomUUID();
@@ -207,6 +311,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal((await call(`/jobs/${operation}/outputs/${ready.outputs[0].id}`, "GET", undefined, bob)).status, 404);
         assert.equal((await bearer(`/jobs/${operation}/outputs/${ready.outputs[0].id}`, "GET", undefined, "idone-bob")).status, 404);
         assert.equal((await bearer(`/jobs/${operation}/outputs/${ready.outputs[0].id}`)).status, 200);
+        assert.deepEqual(Buffer.from(await (await bearer(`/jobs/${operation}/outputs/${ready.outputs[0].id}`, "GET", undefined, secret)).arrayBuffer()), wav);
         assert.ok(userinfoRequests.filter(value => value === "Bearer idone-alice").length > 3, "access tokens are verified on every public API call");
         assert.equal((await call(`/jobs/${randomUUID()}/outputs/${ready.outputs[0].id}`)).status, 404);
         await db.query("UPDATE files SET delete_requested=true WHERE user_id=$1", [alice]);
@@ -272,7 +377,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         };
         const generate = async (input: any) => {
             const operationId = randomUUID();
-            const accepted = await bearer(`/jobs/${operationId}`, "PUT", input);
+            const accepted = await bearer(`/jobs/${operationId}`, "PUT", input, secret);
             assert.equal(accepted.status, 202, await accepted.clone().text());
             const row = (await db.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND integration_operation=$2", [alice, operationId])).rows[0];
             const sentBefore = generationRequests.length;
@@ -293,7 +398,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal((await bearer(`/jobs/${defaultVideoRun.operationId}`, "PUT", { ...defaultVideoInput, parameters: { resolution: "720P", ratio: "1:1", seconds: 6 } })).status, 202);
         const musicOverrideInput = makeInput("demo-music", { mode: "instrumental" });
         const musicOverrideId = randomUUID();
-        assert.equal((await bearer(`/jobs/${musicOverrideId}`, "PUT", musicOverrideInput)).status, 202);
+        assert.equal((await bearer(`/jobs/${musicOverrideId}`, "PUT", musicOverrideInput, secret)).status, 202);
         const musicOverrideTask = (await db.query("SELECT * FROM generation_tasks WHERE user_id=$1 AND integration_operation=$2", [alice, musicOverrideId])).rows[0];
         assert.equal(musicOverrideTask.request.audio_input.mode, "instrumental");
         await executeMediaTask(musicOverrideTask.id);
@@ -305,8 +410,9 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal(imageRun.sent.background, "transparent");
         const ratioInput = makeInput("demo-image", { size: "2:3" });
         const ratioRun = await generate(ratioInput);
-        assert.equal(ratioRun.sent.size, "1024x1536");
-        assert.equal((await bearer(`/jobs/${ratioRun.operationId}`, "PUT", { ...ratioInput, parameters: { size: "1024x1536", quality: "auto" } })).status, 200);
+        assert.equal(ratioRun.sent.size, "2:3");
+        assert.equal((await bearer(`/jobs/${ratioRun.operationId}`, "PUT", { ...ratioInput, parameters: { size: "2:3", quality: "auto" } })).status, 200);
+        assert.equal((await bearer(`/jobs/${ratioRun.operationId}`, "PUT", { ...ratioInput, parameters: { size: "1024x1536", quality: "auto" } })).status, 409);
         const grokRun = await generate(makeInput("demo-grok", { aspect_ratio: "16:9", resolution: "2k", quality: "medium" }));
         assert.equal(grokRun.sent.aspect_ratio, "16:9");
         assert.equal(grokRun.sent.resolution, "2k");
@@ -334,7 +440,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal(keys, beforeInvalidKeys, "invalid combinations are rejected before ensureKey");
         assert.equal(generationRequests.length, beforeInvalidPosts);
         const upload = (bytes: Buffer, token = "idone-alice") => nativeFetch(base + "/references", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "image/png" }, body: bytes });
-        const uploaded = await upload(png);
+        const uploaded = await upload(png, secret);
         assert.equal(uploaded.status, 201);
         const reference: any = await uploaded.json();
         assert.equal(reference.mimeType, "image/png");
@@ -492,6 +598,14 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         assert.equal((await bearer(`/jobs/${imageRun.operationId}`, "PUT", imageInput)).status, 200);
         assert.equal((await bearer(`/jobs/${randomUUID()}`, "PUT", imageInput)).status, 422);
         assert.equal(keys, beforeRulesChangeKeys);
+        const other = await (await call(management, "POST", { name: "Other device" })).json() as any;
+        assert.deepEqual(await (await call(`${management}/${token.id}`, "DELETE")).json(), { ok: true });
+        assert.deepEqual(await (await call(management)).json(), { tokens: [other.token] });
+        assert.equal((await bearer("/me", "GET", undefined, other.secret)).status, 200);
+        assert.equal((await nativeFetch(base + "/me", { headers: { ...auth, Cookie: `creativeone=${alice}` } })).status, 401);
+        assert.equal((await bearer(`/jobs/${imageRun.operationId}`, "GET", undefined, secret)).status, 401);
+        assert.equal((await call(`/jobs/${imageRun.operationId}`)).status, 200);
+        assert.ok(!userinfoRequests.some(value => value.includes("co_pat_")));
     } finally {
         globalThis.fetch = nativeFetch;
         await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve()));

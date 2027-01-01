@@ -26,7 +26,9 @@ PUT 同时使用 `Content-Type: application/json`。Bearer 调用不需要 Creat
 
 ### CreativeOne 如何验证
 
-CreativeOne 复用现有 `IDONE_ISSUER`、`IDONE_DISCOVERY_URL` 及 OIDC 客户端配置，通过 Discovery 指定的 UserInfo 接口验证令牌。每次外部请求都会验证，不保存令牌或缓存用户认证成功结果。
+CreativeOne 复用现有 `IDONE_ISSUER`、`IDONE_DISCOVERY_URL` 及 OIDC 客户端配置，通过 Discovery 指定的 UserInfo 接口逐次验证 IDONE Access Token，不保存该令牌或缓存认证成功结果。
+
+本地 MCP 另支持用户在 CreativeONE 网页签发的个人令牌。保留前缀 `co_pat_` 的凭据仅在本站校验，失效后直接返回 401。公共接口 `GET /api/integrations/v1/me` 只返回当前本站账号的 `id` 和 `name`，不代表已经开通创作权限。BotONE 继续沿用现有 IDONE 授权流程。
 
 IDONE 当前合同已核对：
 
@@ -211,7 +213,7 @@ BotONE 不应因旧工具声明而继续声称“创作应用不能带参考图�
 BotONE 在第一次任务提交网络请求前为用户的这一次创作意图生成并持久保存 UUID。数据库保存 operationId、原公开请求以及当前 Bot 任务/消息归属，之后的查询和重试复用它。
 
 - 同一用户 + 同一 operationId 只对应一项任务，与 BotONE 实例、登录会话或客户端无关。
-- 同一 ID、同一模型/正文/预设且实际生效参数相同，返回原任务。参数属性换序、空对象与省略、显式默认值，以及通过共享组装得到同一尺寸的表达（如支持型号的 2:3 与 1024x1536）不新增任务。真实参数、正文、显式预设或 references 的内容/顺序改变返回 409 operation_conflict，不模糊合并不同作品。相同参考 ID 重放即使上传记录已请求删除也仍返回原任务，不重新生成。
+- 同一 ID、同一模型/正文/预设且实际生效参数相同，返回原任务。参数属性换序、空对象与省略、显式默认值不新增任务。自动分辨率的 `2:3` 与固定像素 `1024x1536` 对应不同请求。真实参数、正文、显式预设或 references 的内容/顺序改变返回 409 operation_conflict。相同参考 ID 重放即使上传记录已请求删除也仍返回原任务，不重新生成。
 - 两个不同用户使用相同 UUID，会分别受理各自的任务，不互相读取。
 - 受理时保存基础预设、规则和最终请求快照。默认预设、参数范围改变或型号下架后，同 ID 重放按首次规则规范化比较，不获取新 Key、不读最新预设；省略 preset 的重放也不会改用新的默认预设。
 - 新 ID 引用已经不可用的选择返回 422 `selection_unavailable`。重读目录后，选择发生变化须重新取得对应创作审批，不自动换档。

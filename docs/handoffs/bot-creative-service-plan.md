@@ -4,11 +4,15 @@ CreativeOne 将图片、视频、歌曲和纯音乐能力作为登录用户可�
 
 ## 用户鉴权
 
-公共接口接收当前用户的 IDONE Access Token（Authorization: Bearer），复用现有 Discovery 与 UserInfo 由原 IDONE 验证精确令牌及有效期；核对返回的 issuer，以 `(issuer, sub)` 查找本地账号，不接收请求体指定用户。不新增服务凭据、令牌签发或委托授权协议。IDONE 的 aud 是签发客户端标识，不把 BotONE 用户 Token 当成面向 CreativeOne 浏览器客户端的 ID Token 去验签。
+BotONE 发送当前用户的 IDONE Access Token（Authorization: Bearer）。CreativeONE 通过现有 Discovery 与 UserInfo 验证令牌及有效期，核对 issuer，以 `(issuer, sub)` 查找本地账号，不接收请求体指定用户。IDONE 的 aud 是签发客户端标识，不把 BotONE 用户 Token 当成面向 CreativeONE 浏览器客户端的 ID Token 去验签。
+
+[本地 MCP](../../mcp/README.md) 默认使用 CreativeONE 个人访问令牌。仅已登录网页会话可创建、列出或撤销本人的授权，写操作须通过 CSRF 校验。手动配置时网页只显示一次令牌。自动配置时网页给出 10 分钟内有效的 `co_setup_` 一次性授权码，本机客户端向签发站点的 `POST /api/mcp/setup/exchange` 兑换令牌并存入系统钥匙串。兑换前后共用一条可撤销的授权记录。
+
+公共创作接口拒绝授权码作为 Bearer 凭据，按 `co_pat_` 前缀识别个人令牌，在本站核对摘要并记录最后使用时间。两种凭据都不会转发给 IDONE。
 
 Bearer 调用不依赖 Cookie、Origin 或 CSRF；每次请求都验证，错误 Token 不回退 Cookie。没有 Authorization 时仍复用原 Cookie 会话与写请求 CSRF。认证失败为 401 authentication_required，身份服务故障为 503 authentication_unavailable，缺本地账号/创作资格为 403 authorization_required。当前 IDONE 可能返回相同的 ID Token 和 Access Token 字符串，以 UserInfo 是否认可为有效 Access Token 为准。完整协议、样例和 BotONE 实施清单见[对接文档](./bot-creative-service-integration.md)。
 
-创作资格复用现有 Reseller 授权和 `ensureKey`；费用使用用户 Key，绝不使用调用方 Key。本站退出登录使 Cookie 会话失效，Bearer 有效性由 IDONE 判断；已经受理的后台任务继续处理，执行前仍核验用户创作资格与原分组。仅计费授权失效不阻止用户登录后读取先前作品。
+创作资格复用现有 Reseller 授权和 `ensureKey`，费用使用用户 Key。本站退出登录使 Cookie 会话失效，IDONE 令牌仍由 IDONE 验证，个人令牌在本站撤销前持续有效。已经受理的后台任务继续处理，执行前仍核验用户创作资格与原分组。仅计费授权失效不阻止用户登录后读取先前作品。
 
 ## 接口 v1
 

@@ -14,6 +14,7 @@ import { useModelAuthorizationRecovery } from "@/hooks/use-model-authorization-r
 import { ThemeModeSwitch } from "./theme-mode-switch";
 
 const AnnouncementCenter = lazyWithReload(() => import("./announcements/announcement-center"));
+const McpAccessModal = lazyWithReload(() => import("./mcp-access-modal"));
 
 export function CloudAccountBar() {
     const { rechargeLink } = useOneNavigation();
@@ -32,6 +33,7 @@ export function CloudAccountBar() {
     const userId = cloudSession?.user.id;
     useEffect(() => { void loadBalance(); }, [loadBalance, userId]);
     const [details, setDetails] = useState(false);
+    const [mcpOwner, setMcpOwner] = useState<string>();
     const [retrying, setRetrying] = useState(false);
     const projectId=useCanvasStore(state=>state.current?.id);
     const [copying,setCopying]=useState(false);
@@ -102,12 +104,17 @@ export function CloudAccountBar() {
                 <Suspense fallback={null}><AnnouncementCenter /></Suspense>
                 <Link to="/" onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); void goHome(); } }}>首页</Link>
                 <Link to="/pricing">模型价格</Link>
+                {userId && !needsLogin && <button type="button" aria-haspopup="dialog" onClick={() => setMcpOwner(userId)}
+                    className="cursor-pointer !text-[color:var(--ant-color-link)] transition-colors hover:!text-[color:var(--ant-color-link-hover)]">MCP 接入</button>}
                 {!needsLogin && authorizationRecoverable ? <button disabled={recovering} onClick={() => void recover()}>{recovering ? "正在检查授权…" : "检查授权结果"}</button> : null}
                 {cloudSession?.user.admin ? <Link to="/admin">管理后台</Link> : null}
                 <ThemeModeSwitch />
                 <button disabled={saving > 0 || retrying} onClick={() => void logout()}>退出</button>
             </div>
         </div>
+        {userId && mcpOwner === userId && !needsLogin && <Suspense fallback={null}>
+            <McpAccessModal onClose={() => setMcpOwner(undefined)} />
+        </Suspense>}
         <Modal title={needsLogin ? "登录状态已变化" : "保存失败"} open={details && failed} onCancel={() => setDetails(false)} footer={null}>
             <div className="space-y-3">
                 {Object.entries(errors).map(([key, error]) => <p key={key}>{error}</p>)}

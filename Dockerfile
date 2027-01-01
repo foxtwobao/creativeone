@@ -8,6 +8,7 @@ COPY VERSION /app/VERSION
 COPY CHANGELOG.md /app/CHANGELOG.md
 COPY web ./
 COPY shared /app/shared
+COPY mcp /app/mcp
 RUN bun run build
 
 # 单镜像服务器版：Nginx 前端与 Node.js API。

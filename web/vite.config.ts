@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
+import { zipSync } from "fflate";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
 import { parseChangelog } from "./src/lib/release";
@@ -9,6 +11,29 @@ import { parseChangelog } from "./src/lib/release";
 const webDir = dirname(fileURLToPath(import.meta.url));
 const localVersion = readFileSync(resolve(webDir, "../VERSION"), "utf8").trim() || "dev";
 const localChangelog = readFileSync(resolve(webDir, "../CHANGELOG.md"), "utf8");
+
+// Only distribute the local client and its locked dependencies' manifest.
+function mcpPackage(): Plugin {
+    const files = ["package.json", "package-lock.json", "creativeone.mjs",
+        "src/index.ts", "src/auth.ts", "src/personal.ts", "src/client.ts", "src/files.ts", "src/server.ts"];
+    const source = zipSync(Object.fromEntries(files.map(file =>
+        [file, readFileSync(resolve(webDir, "../mcp", file))])), { mtime: new Date(2000, 0, 1) });
+    const sha256 = createHash("sha256").update(source).digest("hex");
+    const fileName = `assets/creativeone-mcp-${sha256}.zip`;
+    return {
+        name: "creativeone-mcp",
+        config: () => ({ define: { __MCP_PACKAGE__: JSON.stringify({ fileName, sha256 }) } }),
+        configureServer(server) {
+            server.middlewares.use("/" + fileName, (_req, res) => {
+                res.setHeader("Content-Type", "application/zip");
+                res.end(source);
+            });
+        },
+        generateBundle() {
+            this.emitFile({ type: "asset", fileName, source });
+        },
+    };
+}
 
 // Adapted from Infinite Canvas v1.0.0 plugins/director-desk/build.mjs (MIT).
 // Keep the editor and its CSS in an isolated document, downloaded only when opened.
@@ -73,7 +98,7 @@ function localPluginsManifest(): Plugin {
             proxy: { "/api": { target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:4011", changeOrigin: false } },
         },
         base: process.env.VITE_BASE || "/",
-        plugins: [react(), directorStudio(), localPluginsManifest(), {
+        plugins: [react(), directorStudio(), localPluginsManifest(), mcpPackage(), {
             name: "watch-shared",
             configureServer(server) {
                 server.watcher.add(resolve(webDir, "../shared"));
