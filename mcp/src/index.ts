@@ -36,7 +36,7 @@ try {
             if (auth instanceof PersonalLogin) console.error("如需撤销个人令牌，请前往 CreativeONE 网页「MCP 接入」。");
             break;
         case undefined: {
-            const server = createServer(auth, process.env.CREATIVEONE_WORKSPACE);
+            const server = createServer(auth, process.env.CREATIVEONE_WORKSPACE, process.env.CREATIVEONE_CONFIRMATION);
             process.stdin.once("end", () => void server.close());
             await server.connect(new StdioServerTransport());
             break;

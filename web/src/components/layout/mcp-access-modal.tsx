@@ -118,7 +118,7 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
                     <Segmented block value={mode} disabled={creating} onChange={setMode}
                         options={[{ label: "让 AI 配置", value: "auto" }, { label: "手动配置", value: "manual" }]} />
                     {mode === "auto" ? <>
-                        <p className="leading-6">一次复制配置说明和授权码，发给可信的本机 Codex 或 Claude Code，即可自动安装并登录。</p>
+                        <p className="leading-6">将配置说明和授权码发给可信的 AI 客户端，即可安装并登录。已有登录只需更新时，点「仅复制说明」。</p>
                         <p className="text-sm leading-6 text-muted-foreground">授权码 10 分钟内有效，只能使用一次。拿到它的人可以授权设备使用你的创作额度，请勿公开分享。</p>
                     </> : <p className="leading-6">可以先把不含授权码的安装说明发给 AI，再自己在终端登录。</p>}
                     {mode === "auto" && pending ? <div className="flex flex-wrap items-center justify-between gap-2">
@@ -145,7 +145,7 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
                         <h3 className="font-medium">我的授权</h3>
                         <Button type="text" size="small" aria-label="刷新授权" icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void refetch()} />
                     </div>
-                    <p className="mt-1 text-sm leading-6 text-muted-foreground">令牌仅限创作，生成可能收费。退出后仍有效，可随时撤销。</p>
+                    <p className="mt-1 text-sm leading-6 text-muted-foreground">生成可能收费。默认优先使用客户端弹窗，无法弹窗时由 AI 在对话中向你确认。令牌退出后仍有效，可随时撤销。</p>
                     {query.isPending ? <div className="pt-4 text-center"><Spin size="small" /></div>
                         : query.isError ? <p role="alert">暂时无法读取令牌列表<Button type="link" onClick={() => void query.refetch()}>重试</Button></p>
                         : !query.data.tokens.length ? <p className="pt-2 text-muted-foreground">还没有创建令牌</p>
