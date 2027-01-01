@@ -7,6 +7,7 @@ services:
     environment:
       # 对外访问地址与 IDONE 登录配置（来自根目录 .env）。
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      MCP_CLIENT_METADATA_ENABLED: ${MCP_CLIENT_METADATA_ENABLED:-true}
       APP_ORIGINS: ${APP_ORIGINS:-}
       APP_DOMAIN_SUFFIXES: ${APP_DOMAIN_SUFFIXES:-}
       RESELLER_APP_ID: ${RESELLER_APP_ID:-creativeone}

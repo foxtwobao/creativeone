@@ -2,6 +2,8 @@
 services:
   app:
     environment:
+      # lab 的代理 DNS 可能返回保留地址，优先让客户端使用动态注册。
+      MCP_CLIENT_METADATA_ENABLED: "false"
       NODE_EXTRA_CA_CERTS: /etc/creativeone/caddy-root.crt
     volumes:
       - type: bind

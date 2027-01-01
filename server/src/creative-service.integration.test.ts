@@ -592,6 +592,11 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
             assert.equal((await (await upload(videoBytes)).json() as any).id, videoRef.id);
             assert.equal((await (await upload(wavBytes)).json() as any).id, audioRef.id);
         } finally { env.APP_ORIGIN = origin; }
+        await t.test("Remote MCP authorization, connection binding, confirmation and download", async () => {
+            const { testRemoteMcp } = await import("./test-remote-mcp.js");
+            await testRemoteMcp(base, alice, bob, secret);
+            assert.ok(!userinfoRequests.some(value => value.includes("co_mcp_")));
+        });
         const beforeRulesChangeKeys = keys;
         // Replays use accepted rules, even when current settings would reject these parameters.
         await db.query("UPDATE image_parameter_presets SET profile=jsonb_set(profile,'{pixelBounds,maxEdge}','1024') WHERE id='openai-default'");

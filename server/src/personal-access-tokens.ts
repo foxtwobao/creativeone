@@ -14,8 +14,8 @@ const metadata = 'id, name, created_at AS "createdAt", last_used_at AS "lastUsed
 const tokenInput = z.strictObject({ name: z.string().trim().min(1) });
 
 export async function personalTokenUser(token: string) {
-    const { rows } = await db.query<User>(`UPDATE personal_access_tokens t SET last_used_at=now()
-        FROM users u WHERE t.token_hash=$1 AND t.setup_expires_at IS NULL AND u.id=t.user_id AND u.issuer=$2 RETURNING u.*`, [hash(token), env.IDONE_ISSUER]);
+    const { rows } = await db.query<User & { token_id: string }>(`UPDATE personal_access_tokens t SET last_used_at=now()
+        FROM users u WHERE t.token_hash=$1 AND t.setup_expires_at IS NULL AND u.id=t.user_id AND u.issuer=$2 RETURNING u.*, t.id AS token_id`, [hash(token), env.IDONE_ISSUER]);
     if (!rows[0]) throw new HttpError(401, "authentication_required");
     return rows[0];
 }

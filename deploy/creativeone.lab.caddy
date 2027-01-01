@@ -1,4 +1,4 @@
-# Import this file from the lab Caddyfile. Vite forwards /api to CreativeOne's backend.
+# Import this file from the lab Caddyfile. Vite forwards API, MCP and OAuth discovery routes to CreativeONE.
 http://creative.lab.home.arpa, http://creativeccpg.lab.home.arpa {
     bind 192.168.10.38
     redir https://{host}{uri} 308
@@ -8,5 +8,7 @@ creative.lab.home.arpa, creativeccpg.lab.home.arpa {
     bind 192.168.10.38
     tls internal
     encode zstd gzip
-    reverse_proxy 192.168.10.38:3002
+    reverse_proxy 192.168.10.38:3002 {
+        header_up X-Real-IP {remote_host}
+    }
 }

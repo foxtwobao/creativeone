@@ -33,7 +33,7 @@ export const requireCreativeUser: RequestHandler = async (req, res, next) => {
     const authorization = req.get("Authorization");
     if (authorization === undefined) return requireUser(req, res, error => error ? next(error) : csrf(req, res, next));
     const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
-    if (!token || token.startsWith(setupCodePrefix)) throw new HttpError(401, "authentication_required");
+    if (!token || token.startsWith("co_mcp_") || token.startsWith(setupCodePrefix)) throw new HttpError(401, "authentication_required");
     // Never forward a CreativeONE credential to UserInfo, even after revocation.
     const user = token.startsWith(personalTokenPrefix) ? await personalTokenUser(token) : await idoneUser(token);
     if (req.get("X-Expected-User") && req.get("X-Expected-User") !== user.id) throw new HttpError(409, "account_changed");

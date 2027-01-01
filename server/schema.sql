@@ -21,6 +21,33 @@ CREATE TABLE IF NOT EXISTS personal_access_tokens (
 ALTER TABLE personal_access_tokens ADD COLUMN IF NOT EXISTS setup_expires_at timestamptz;
 ALTER TABLE personal_access_tokens ADD COLUMN IF NOT EXISTS setup_origin text;
 CREATE INDEX IF NOT EXISTS personal_access_tokens_owner ON personal_access_tokens(user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS mcp_clients (
+    id uuid PRIMARY KEY, origin text NOT NULL, metadata jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_authorizations (
+    id uuid PRIMARY KEY, origin text NOT NULL, client_id text NOT NULL, name text NOT NULL,
+    browser_hash text NOT NULL, params jsonb NOT NULL, expires_at timestamptz NOT NULL,
+    code_hash text UNIQUE, user_id uuid REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS mcp_authorizations_expiry ON mcp_authorizations(expires_at);
+CREATE TABLE IF NOT EXISTS mcp_grants (
+    id uuid PRIMARY KEY, origin text NOT NULL, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id text NOT NULL, name text NOT NULL, scope text NOT NULL, access_hash text NOT NULL UNIQUE,
+    refresh_hash text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now(),
+    access_expires_at timestamptz NOT NULL, expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_grants_owner ON mcp_grants(user_id,origin);
+CREATE TABLE IF NOT EXISTS mcp_used_refresh (
+    token_hash text PRIMARY KEY, grant_id uuid NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mcp_actions (
+    id text PRIMARY KEY, origin text NOT NULL, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grant_id uuid REFERENCES mcp_grants(id) ON DELETE CASCADE, pat_id uuid REFERENCES personal_access_tokens(id) ON DELETE CASCADE,
+    CHECK (num_nonnulls(grant_id,pat_id)=1), operation uuid NOT NULL, kind text NOT NULL,
+    payload jsonb NOT NULL, expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes'
+);
+CREATE INDEX IF NOT EXISTS mcp_actions_expiry ON mcp_actions(expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_pending_operation ON mcp_actions(origin, user_id, (coalesce(grant_id,pat_id)), operation) WHERE kind <> 'download';
 CREATE TABLE IF NOT EXISTS login_flows (
     id_hash text PRIMARY KEY, state text NOT NULL, nonce text NOT NULL,
     verifier text NOT NULL, expires_at timestamptz NOT NULL

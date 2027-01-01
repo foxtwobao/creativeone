@@ -95,7 +95,7 @@ function localPluginsManifest(): Plugin {
         return {
         server: {
             allowedHosts: ["creative.lab.home.arpa", "creativeccpg.lab.home.arpa"],
-            proxy: { "/api": { target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:4011", changeOrigin: false } },
+            proxy: { "^/(api/|mcp/?(?:$|[?])|[.]well-known/oauth-)": { target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:4011", changeOrigin: false } },
         },
         base: process.env.VITE_BASE || "/",
         plugins: [react(), directorStudio(), localPluginsManifest(), mcpPackage(), {
