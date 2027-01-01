@@ -35,7 +35,7 @@ export default function McpAuthorizePage() {
                     <dt className="text-muted-foreground">客户端 ID</dt><dd className="break-all"><bdi>{data.clientId}</bdi></dd>
                     <dt className="text-muted-foreground">返回地址</dt><dd className="break-all"><bdi>{new URL(data.redirectUri).href}</bdi></dd>
                 </dl>
-                <p>该客户端可查询模型、引用你的素材、生成图片、视频和音乐，以及查询任务和下载作品。<strong>生成会使用你的额度，可能收费。</strong> 没有原生弹窗时，由客户端在对话中向你确认。</p>
+                <p>该客户端可查询模型、将你指定的文件上传到素材库并引用、生成图片、视频和音乐，以及查询任务和下载作品。<strong>生成会使用你的额度，可能收费。</strong> 没有原生弹窗时，由客户端在对话中向你确认。</p>
                 <p className="text-muted-foreground">名称由客户端提供。只允许你主动发起且信任的连接。授权有效期为 30 天，可随时在「MCP 接入」撤销。</p>
                 <div className="flex justify-end gap-3">
                     <Button disabled={decision !== undefined} loading={decision === false} onClick={() => decide(false)}>拒绝</Button>

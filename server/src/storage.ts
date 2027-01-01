@@ -212,12 +212,14 @@ export async function readAssets(userId: string, client: Pick<typeof db, "query"
 }
 // File identity and the asset list are scoped to the account. Concurrent uploads of
 // the same original reuse its asset without renaming it or moving it to another folder.
-async function archiveUpload(user:string,file:Express.Multer.File,input:{title:string;source:string;folder?:string}) {
+export async function archiveUpload(user: string, file: Pick<Express.Multer.File, "buffer" | "mimetype">,
+    input: { title: string; source: string; folder?: string }, authorize?: (client: Pick<typeof db, "query">) => Promise<void>) {
     const image=file.mimetype.startsWith("image/");
     const ns=image?"image_files":"media_files";
     const digest=createHash("sha256").update(file.buffer).digest("hex");
     return transaction(async client=>{
         await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[user]);
+        await authorize?.(client);
         if(input.folder && !(await client.query("SELECT 1 FROM work_folders WHERE user_id=$1 AND id=$2",[user,input.folder])).rowCount)
             throw new HttpError(404,"FOLDER_NOT_FOUND");
         const matches=await client.query("SELECT key FROM files WHERE user_id=$1 AND namespace=$2 AND digest=$3 AND split_part(mime_type,'/',1)=$4",
@@ -225,7 +227,10 @@ async function archiveUpload(user:string,file:Express.Multer.File,input:{title:s
         const keys=new Set(matches.rows.map(row=>row.key));
         const assets=await readAssets(user,client);
         const existing=assets.find(a=>a.kind!=="text" && a.data.storageKey && keys.has(a.data.storageKey));
-        if(existing && existing.kind!=="text")return {asset:existing,reused:true};
+        const referenceId = async (key: string) => (await client.query(
+            "UPDATE files SET delete_requested=false WHERE user_id=$1 AND namespace=$2 AND key=$3 RETURNING disk_id",
+            [user, ns, key])).rows[0].disk_id as string;
+        if(existing && existing.kind!=="text")return {asset:existing,reused:true,referenceId:await referenceId(existing.data.storageKey!)};
         const key=`${image?"image":"file"}:${randomUUID()}`;
         const url=await saveFile(user,ns,key,file.buffer,file.mimetype,client);
         const info=await storedFileInfo(user,url,client);
@@ -234,7 +239,7 @@ async function archiveUpload(user:string,file:Express.Multer.File,input:{title:s
         const now=new Date().toISOString(),asset={...data,id:randomUUID(),createdAt:now,updatedAt:now};
         await writeAssets(user,[asset,...assets],client);
         if(input.folder)await client.query("INSERT INTO work_locations(user_id,work_id,folder_id) VALUES ($1,$2,$3)",[user,"asset:"+asset.id,input.folder]);
-        return {asset,reused:false};
+        return {asset,reused:false,referenceId:await referenceId(key)};
     });
 }
 

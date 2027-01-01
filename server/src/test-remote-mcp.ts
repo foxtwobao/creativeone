@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { mock } from "node:test";
+import { mock, type TestContext } from "node:test";
+import { request as httpRequest } from "node:http";
 import { Agent, MockAgent } from "undici";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { readAssets } from "./storage.js";
 import { db } from "./db.js";
 import { env, loginSites } from "./config.js";
 import { executeMediaTask } from "./generation-executor.js";
 
-export async function testRemoteMcp(base: string, alice: string, bob: string, pat: string) {
+export async function testRemoteMcp(t: TestContext, base: string, alice: string, bob: string, pat: string, files: Record<"image" | "video" | "audio", Buffer>) {
     const origin = new URL(base).origin, host = new URL(base).host;
     const site = loginSites.get(host)!;
     loginSites.set(host, { origin });
@@ -39,7 +41,7 @@ export async function testRemoteMcp(base: string, alice: string, bob: string, pa
         const client = new Client({ name: "test", version: "1" }, { capabilities: form ? { elicitation: { form: {} } } : {} });
         clients.push(client);
         if (form) client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
-            assert.match(params.message, /可能收费/);
+            assert.match(params.message, /可能收费|长期保存到你的素材库/);
             if (answer === "error") throw new Error("No form UI");
             return { action: answer === "cancel" ? "cancel" : "accept", content: { confirm: answer === "accept" } };
         });
@@ -130,13 +132,78 @@ export async function testRemoteMcp(base: string, alice: string, bob: string, pa
         const native = await connect(pat, true);
         const { models } = await chat.call("list_models");
         const tools = (await chat.client.listTools()).tools.map(t => t.name);
-        assert.ok(tools.includes("confirm_action") && !tools.includes("upload_reference"));
+        assert.ok(tools.includes("confirm_action") && tools.includes("upload_reference"));
+        const describeFile = (kind: keyof typeof files, fileName: string) => ({
+            fileName, kind, bytes: files[kind].length, sha256: createHash("sha256").update(files[kind]).digest("hex"),
+        });
+        const image = describeFile("image", "晨光 01.png");
+        const put = (ticket: { url: string; method: string; headers: Record<string, string> }, data: Buffer) =>
+            fetch(ticket.url, { method: ticket.method, headers: ticket.headers, body: new Uint8Array(data), redirect: "error" });
+        await chat.call("upload_reference", { ...image, fileName: "../test.png" }, true);
+        assert.equal((await chat.call("upload_reference", { ...image, bytes: env.MAX_REFERENCE_IMAGE_BYTES+1 })).status, "rejected");
+        const declined = await chat.call("upload_reference", image);
+        assert.equal(declined.status, "awaiting_confirmation");
+        assert.equal(declined.url, undefined);
+        assert.equal((await chat.call("confirm_action", { previewId: declined.previewId, decision: "cancel" })).status, "cancelled");
+        await chat.call("confirm_action", { previewId: declined.previewId, decision: "submit" }, true);
+        const request = await chat.call("upload_reference", image);
+        const decision = { previewId: request.previewId, decision: "submit" };
+        await native.call("confirm_action", decision, true);
+        const ticket = await chat.call("confirm_action", decision);
+        await chat.call("confirm_action", decision, true);
+        assert.equal(ticket.status, "awaiting_upload");
+        assert.equal(ticket.method, "PUT");
+        assert.equal(ticket.expiresIn, 600);
+        assert.equal((await readAssets(alice)).length, 0);
+        const transfers = await Promise.all([put(ticket, files.image), put(ticket, files.image)]);
+        assert.deepEqual(transfers.map(r => r.status).sort(), [201, 404]);
+        const uploaded = await transfers.find(r => r.ok)!.json() as any;
+        assert.equal(uploaded.kind, "image");
+        assert.equal((await readAssets(alice))[0].id, uploaded.assetId);
+        assert.equal((await readAssets(bob)).length, 0);
+        const form = new FormData();
+        form.append("file", new Blob([new Uint8Array(files.image)], { type: "image/png" }), "other.png");
+        form.append("title", "other.png");
+        form.append("source", "导入");
+        const reused = await (await fetch(origin + "/api/files/archive", { method: "POST", headers: {
+            Cookie: "creativeone=" + alice, Origin: origin, "X-CSRF-Token": "csrf-" + alice,
+        }, body: form })).json() as any;
+        assert.equal(reused.reused, true);
+        assert.equal(reused.referenceId, uploaded.id);
+        assert.equal(reused.asset.title, image.fileName);
+        answer = "cancel";
+        assert.equal((await native.call("upload_reference", image)).status, "cancelled");
+        const fallbackUpload = await native.call("upload_reference", image);
+        assert.equal(fallbackUpload.status, "awaiting_confirmation");
+        const once = await native.call("confirm_action", { previewId: fallbackUpload.previewId, decision: "submit" });
+        assert.equal((await put(once, Buffer.alloc(files.image.length))).status, 422);
+        assert.equal((await put(once, files.image)).status, 404);
+        answer = "accept";
+        const wrongSize = await native.call("upload_reference", image);
+        assert.equal((await put(wrongSize, files.image.subarray(1))).status, 422);
+        assert.equal((await put(wrongSize, files.image)).status, 404);
+        const wrongKind = await native.call("upload_reference", { ...image, kind: "video" });
+        assert.equal((await put(wrongKind, files.image)).status, 422);
+        const staleUpload = await native.call("upload_reference", image);
+        const rawTicket = new URL(staleUpload.url).pathname.split("/").pop()!;
+        const hashed = createHash("sha256").update(rawTicket).digest("hex");
+        assert.equal((await db.query("UPDATE mcp_actions SET expires_at=now() WHERE id=$1", [hashed])).rowCount, 1);
+        assert.equal((await put(staleUpload, files.image)).status, 404);
+        for (const kind of ["video", "audio"] as const) {
+            const data = describeFile(kind, kind === "audio" ? "demo.wav" : "demo.mp4");
+            const ready = await native.call("upload_reference", data);
+            assert.equal(ready.status, "awaiting_upload");
+            const result = await put(ready, files[kind]);
+            assert.equal(result.status, 201);
+            assert.equal((await result.json() as any).kind, kind);
+        }
+        assert.equal((await readAssets(alice)).length, 3);
         const input = async (kind: string, connection = chat) => {
             const model = models.find((m: any) => m.kind === kind).id;
             const options = await connection.call("get_model_options", { model });
             return { model, operationId: options.operationId, ...(kind === "music" ? { mode: "song", description: "晨光" } : { preset: options.model.defaultPreset, prompt: "晨光" }) };
         };
-        const img = await input("image");
+        const img = { ...await input("image"), references: [uploaded.id] };
         const preview = await chat.call("generate_image", img);
         assert.equal(preview.status, "awaiting_confirmation");
         const confirm = { previewId: preview.previewId, decision: "submit" };
@@ -154,7 +221,12 @@ export async function testRemoteMcp(base: string, alice: string, bob: string, pa
         const job = await again.call("get_job", { operationId: img.operationId });
         assert.equal(job.status, "succeeded");
         const link = await again.call("download_output", { operationId: img.operationId, outputId: job.outputs[0].id });
-        assert.equal((await fetch(link.url)).headers.get("content-type"), "image/png");
+        assert.equal(link.method, "GET");
+        const download = await fetch(link.url, { method: link.method, redirect: "error" });
+        assert.equal(download.headers.get("content-type"), "image/png");
+        const downloaded = Buffer.from(await download.arrayBuffer());
+        assert.equal(downloaded.length, link.bytes);
+        assert.equal(createHash("sha256").update(downloaded).digest("hex"), link.sha256);
         assert.equal((await native.call("generate_music", await input("music", again))).status, "queued");
         const video = await input("video", again);
         answer = "unchecked";
@@ -171,13 +243,32 @@ export async function testRemoteMcp(base: string, alice: string, bob: string, pa
         answer = "accept";
         assert.equal((await native.call("generate_video", video)).status, "queued");
         const pending = await again.call("generate_image", { ...img, operationId: randomUUID() });
+        const beforeRevoke = await again.call("upload_reference", image);
+        const revokedUpload = await again.call("confirm_action", { previewId: beforeRevoke.previewId, decision: "submit" });
+        const slowPreview = await again.call("upload_reference", { ...image, fileName: "slow.png" });
+        const slow = await again.call("confirm_action", { previewId: slowPreview.previewId, decision: "submit" });
+        const partial = httpRequest(slow.url, { method: slow.method, headers: slow.headers });
+        t.after(() => { partial.destroy(); });
+        const completed = new Promise<number | undefined>(resolve => {
+            partial.on("response", res => { res.resume(); resolve(res.statusCode); });
+            partial.on("error", () => resolve(undefined));
+        });
+        partial.write(files.image.subarray(0, 1));
+        const slowHash = createHash("sha256").update(new URL(slow.url).pathname.split("/").pop()!).digest("hex");
+        await t.waitFor(async () => {
+            assert.equal((await db.query("SELECT 1 FROM mcp_actions WHERE id=$1", [slowHash])).rowCount, 0);
+        });
         const grants = (await (await web("grants")).json() as any).grants;
         assert.equal(grants.length, 1);
         const path = "grants/" + grants[0].id;
         assert.equal((await web(path, "DELETE", undefined, "", bob)).status, 404);
         assert.equal((await web(path, "DELETE")).status, 200);
+        partial.end(files.image.subarray(1));
+        assert.equal(await completed, 404, "cannot archive after authorization was revoked mid-transfer");
         assert.equal((await probe(access_token, again.transport.sessionId)).status, 401);
         assert.equal((await fetch(link.url)).status, 404);
+        assert.equal((await put(revokedUpload, files.image)).status, 404);
+        assert.equal((await readAssets(alice)).length, 3, "revocation must not delete archived media");
         assert.equal((await db.query("SELECT id FROM mcp_actions WHERE id=$1", [pending.previewId])).rowCount, 0);
         const revoked = await issue(true);
         assert.equal((await token({ token: revoked.refresh_token }, "revoke")).status, 200);

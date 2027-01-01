@@ -25,29 +25,34 @@ integrationsRouter.get("/me", (_req, res) => {
     const user = res.locals.user;
     res.json({ id: user.id, name: user.display_name || user.username || user.id });
 });
-integrationsRouter.post("/references", raw({ type: () => true, limit: env.MAX_MEDIA_BYTES }), async (req, res) => {
-    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(422, "invalid_reference_media");
-    const type = await fileTypeFromBuffer(req.body).catch(() => undefined);
+export async function inspectReference(body: Buffer) {
+    if (!Buffer.isBuffer(body) || !body.length) throw new HttpError(422, "invalid_reference_media");
+    const type = await fileTypeFromBuffer(body).catch(() => undefined);
     let mimeType: string | undefined = type?.mime, kind = mimeType?.split("/")[0];
     // Some audio-only MP4 containers have the same signature as video MP4.
-    if (kind === "audio" || mimeType === "video/mp4" && !videoMetadata(req.body).width) {
-        const audio = await audioFileType(req.body).catch(() => { throw new HttpError(422, "invalid_reference_media"); });
+    if (kind === "audio" || mimeType === "video/mp4" && !videoMetadata(body).width) {
+        const audio = await audioFileType(body).catch(() => { throw new HttpError(422, "invalid_reference_media"); });
         mimeType = audio.mimeType;
         kind = "audio";
     }
     if (!["image", "video", "audio"].includes(kind!)) throw new HttpError(415, "unsupported_media");
     if (kind === "image") {
-        assertReferenceImageSize(req.body.length);
-        const metadata = await sharp(req.body).metadata().catch(() => null);
+        assertReferenceImageSize(body.length);
+        const metadata = await sharp(body).metadata().catch(() => null);
         if (!metadata?.width || !metadata.height) throw new HttpError(422, "invalid_reference_image");
     }
+    return { kind: kind!, mimeType: mimeType! };
+}
+integrationsRouter.post("/references", raw({ type: () => true, limit: env.MAX_MEDIA_BYTES }), async (req, res) => {
+    const body = req.body, userId = res.locals.user.id;
+    const { kind, mimeType } = await inspectReference(body);
     const file = await transaction(async client => {
-        await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [res.locals.user.id]);
+        await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
         const namespace = kind === "image" ? "image_files" : "media_files";
-        const key = `${kind}:creative-reference:${createHash("sha256").update(req.body).digest("hex")}`;
-        const url = await saveFile(res.locals.user.id, namespace, key, req.body, mimeType!, client);
-        const row = (await client.query("UPDATE files SET delete_requested=false WHERE user_id=$1 AND namespace=$2 AND key=$3 RETURNING disk_id", [res.locals.user.id, namespace, key])).rows[0];
-        const info = await storedFileInfo(res.locals.user.id, url, client);
+        const key = `${kind}:creative-reference:${createHash("sha256").update(body).digest("hex")}`;
+        const url = await saveFile(userId, namespace, key, body, mimeType, client);
+        const row = (await client.query("UPDATE files SET delete_requested=false WHERE user_id=$1 AND namespace=$2 AND key=$3 RETURNING disk_id", [userId, namespace, key])).rows[0];
+        const info = await storedFileInfo(userId, url, client);
         return { id: row.disk_id, kind, mimeType: info.mimeType, bytes: info.bytes, ...(info.width && info.height ? { width: info.width, height: info.height } : {}), ...("durationMs" in info ? { durationMs: info.durationMs } : {}) };
     });
     res.status(201).json(file);
@@ -95,7 +100,7 @@ async function outputs(task: any) {
         const row = (await db.query("SELECT * FROM files WHERE user_id=$1 AND namespace=$2 AND key=$3 AND NOT delete_requested", [task.user_id, match[1], decodeURIComponent(match[2])])).rows[0];
         if (!row) continue;
         try { await access(resolve(env.MEDIA_DIR, row.disk_id)); } catch { continue; }
-        found.push({ id: row.disk_id, mimeType: row.mime_type, name: `${row.disk_id}.${row.mime_type.split("/")[1].replace(/[^a-z0-9]/gi, "")}`, path: resolve(env.MEDIA_DIR, row.disk_id) });
+        found.push({ id: row.disk_id, mimeType: row.mime_type, bytes: Number(row.bytes), sha256: row.digest, name: `${row.disk_id}.${row.mime_type.split("/")[1].replace(/[^a-z0-9]/gi, "")}`, path: resolve(env.MEDIA_DIR, row.disk_id) });
     }
     return found;
 }

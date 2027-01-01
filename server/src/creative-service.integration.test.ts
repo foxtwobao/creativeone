@@ -592,9 +592,9 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
             assert.equal((await (await upload(videoBytes)).json() as any).id, videoRef.id);
             assert.equal((await (await upload(wavBytes)).json() as any).id, audioRef.id);
         } finally { env.APP_ORIGIN = origin; }
-        await t.test("Remote MCP authorization, connection binding, confirmation and download", async () => {
+        await t.test("Remote MCP authorization, confirmation, asset transfers and revocation", async subtest => {
             const { testRemoteMcp } = await import("./test-remote-mcp.js");
-            await testRemoteMcp(base, alice, bob, secret);
+            await testRemoteMcp(subtest, base, alice, bob, secret, { image: png, video: videoBytes, audio: wavBytes });
             assert.ok(!userinfoRequests.some(value => value.includes("co_mcp_")));
         });
         const beforeRulesChangeKeys = keys;
@@ -615,6 +615,7 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
         globalThis.fetch = nativeFetch;
         await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
         await db.query("DELETE FROM generation_tasks WHERE user_id=ANY($1::uuid[])", [[alice, bob]]);
+        await db.query("DELETE FROM documents WHERE user_id=ANY($1::uuid[])", [[alice, bob]]);
         await db.query("DELETE FROM files WHERE user_id=ANY($1::uuid[])", [[alice, bob]]);
         await db.query("DELETE FROM key_bindings WHERE user_id=ANY($1::uuid[])", [[alice, bob]]);
         await db.query("DELETE FROM sessions WHERE user_id=ANY($1::uuid[])", [[alice, bob]]);

@@ -14,7 +14,7 @@ export function archiveUpload(file: Blob, source: UploadSource, title: string, f
     body.append("source", source);
     body.append("title", title);
     if (folder && folder !== "unfiled") body.append("folder", folder);
-    return cloudApi<{ asset: Exclude<Asset, {kind:"text"}>; reused: boolean }>("/files/archive", {method:"POST",body});
+    return cloudApi<{ asset: Exclude<Asset, {kind:"text"}>; reused: boolean; referenceId: string }>("/files/archive", {method:"POST",body});
 }
 
 export async function exportSelectedWorks(works:string[]) {
