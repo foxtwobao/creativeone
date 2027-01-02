@@ -11,5 +11,5 @@ export function setupPrompt(origin: string, code?: string) {
 
 ${login}
 
-重新加载 MCP，检查工具列表包含 confirm_action，调用 login 和 list_models 验证连接，不上传文件、不提交生成。以后遇到 awaiting_confirmation，必须在聊天中展示操作详情和收费提示，等我下一条明确回复后再调用 confirm_action，不得自行确认。${code ? `\n\n一次性授权码（10 分钟内有效）\n${code}` : ""}`;
+重新加载 MCP，检查工具列表包含 confirm_action，调用 login 和 list_models 验证连接，不上传文件、不提交生成。以后遇到 awaiting_confirmation，必须在聊天中展示操作详情和收费提示，等我下一条明确回复后再调用 confirm_action，不得自行确认。生成成功后，除非我明确不保存，否则按 get_job 的交付步骤把原件保存到工作目录，不覆盖已有文件，并在回复中嵌入实际保存的图片。不必再问是否保存。${code ? `\n\n一次性授权码（10 分钟内有效）\n${code}` : ""}`;
 }

@@ -160,6 +160,7 @@ test("客户端即使声明表单能力，上传和各类生成也只在聊天�
     const result = await submit(preview.previewId);
     assert.equal(result.status, "queued");
     assert.equal(result.operationId, options.operationId);
+    assert.match(result.instructions, /get_job.*下载所有原件/);
     assert.ok(writes[1].url.endsWith("/jobs/" + options.operationId));
     assert.deepEqual((await writes[1].json()).references, [ref.id]);
     const parameters = { seconds: 6, seed: 0, generateAudio: false };
@@ -202,8 +203,33 @@ test("直接在聊天返回已有作品的 WebP 图片内容，不写文件或�
     const result = await client.callTool({ name: "preview_output", arguments: input }) as CallToolResult;
     assert.ok(!result.isError);
     assert.deepEqual(result.content[1], { type: "image", mimeType: "image/webp", data: webp.toString("base64") });
+    assert.ok(result.content[0].type === "text" && result.content[0].text.includes("不代表图片已在聊天中显示"));
     assert.match(await call("preview_output", { ...input, outputId: randomUUID() }, true), /not_found/);
     assert.deepEqual(await readdir(root), []);
+    assert.equal(writes.length, 0);
+});
+
+test("生成成功提供保存及正文嵌图步骤，状态查询与仅预览不会下载", async t => {
+    const { call, ids, root, writes, state } = await setup(t);
+    const input = { operationId: image.operationId };
+    const actions = ids.map(outputId => ({ ...input, outputId }));
+    const job = await call("get_job", input);
+    assert.deepEqual(job.outputActions, actions.map(args => ({ download: args, preview: args })));
+    assert.match(job.instructions, /download_output.*无需再次确认.*!\[生成图片\]/);
+    assert.equal(job.worksUrl, config.origin + "/assets?view=tasks");
+    const previewOnly = await call("get_job", { ...input, outputMode: "preview_only" });
+    assert.deepEqual(previewOnly.outputActions, actions.map(args => ({ preview: args })));
+    assert.equal((await call("get_job", { ...input, outputMode: "status_only" })).outputActions, undefined);
+    state.response = "lost";
+    assert.equal((await call("get_job", input)).outputActions, undefined);
+    assert.deepEqual(await readdir(root), []);
+    const download = job.outputActions[1].download;
+    const saved = await call("download_output", download);
+    assert.equal(saved.path, join(root, ids[1] + ".png"));
+    assert.match(saved.instructions, /实际绝对路径/);
+    assert.deepEqual(await readFile(saved.path), png);
+    assert.match(await call("download_output", download, true), /已存在/);
+    assert.deepEqual(await readFile(saved.path), png);
     assert.equal(writes.length, 0);
 });
 

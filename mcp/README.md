@@ -27,7 +27,7 @@ agy mcp add --type http creativeone https://creative.example.com/mcp
 
 生成预览包含网页同源的公开报价，也可单独用 `get_model_price` 查询。按返回币种、单位和适用条件展示单价或区间。报价不完整或缺失时直接说明，不能当成零元或最终账单。
 
-生成成功后可用 `preview_output` 在支持 MCP 图片内容的客户端直接查看缩略图。它只读取 `get_job` 列出的当前账号图片，不重新生成、不保存原图到本机，也不公开下载链接。需要原图时再用 `download_output`；不能渲染图片内容的客户端仍可下载原图。
+创作成功后，`get_job` 返回 `outputActions`，客户端默认保存全部原件，无需再次询问。只查状态时传 `outputMode: "status_only"`；明确说不保存时传 `outputMode: "preview_only"`，此时只提供图片缩略图操作。`get_job` 自身不写入文件。T3 等支持嵌入本机图片的客户端应在最终回复中用实际落盘的图片路径嵌图。未保存或无法嵌入时可调用 `preview_output` 获取缩略图；如果聊天无法显示工具图片，客户端应明确说明并指引到 CreativeONE「我的作品 → 生成任务」，不能用文字描述冒充预览。
 
 ### 远程上传和本地保存
 
@@ -36,9 +36,9 @@ agy mcp add --type http creativeone https://creative.example.com/mcp
 1. 客户端在本机读取用户指定的普通文件，向 `upload_reference` 传入文件名 `fileName`（不含路径）、`kind`（image、video 或 audio）、字节数 `bytes` 和十六进制 `sha256`。大小限制见 `get_model_options` 的 `submission`。不把文件内容发进对话。
 2. 在聊天中明确同意后，客户端调用 `confirm_action`，返回 `awaiting_upload`。此时尚未上传。确认原文件未变，核对返回的 `url` 与 MCP 站点同源，通过本机 HTTP 工具用 PUT 发送原始文件。勿跟随重定向或附加令牌、Cookie，也不要公开临时地址。上传地址单次有效，签发后 10 分钟内发起。过期、失败或文件变化时停止，重新确认。
 3. 收到 HTTP 201（新建）或 200（复用）后，把响应的 `id` 放入生成参数 `references`。`assetId` 是网页素材库条目的编号。素材按当前账号长期保存，不随凭证过期或连接撤销而删除。相同内容复用原素材，保留名称和文件夹。手动删除后，仍被画布或任务等引用的文件由服务端按现有规则清理。
-4. 需要本地保存时，对每个输出调用 `download_output`，以 GET 下载到临时文件，校验 HTTP 200、字节数及 SHA-256，再以匹配格式写入用户指定目录，不覆盖已有文件。确认实际保存后再告知路径。
+4. 交付本次创作时，按 `outputActions` 对每个输出调用 `download_output`，以 GET 下载到临时文件，校验 HTTP 200、字节数及 SHA-256，再以匹配格式写入用户指定目录或当前可写工作区，不覆盖已有文件。确认实际保存后再告知路径。远程服务无法替客户端写入文件。
 
-如果客户端无法读写本机文件，在网页「MCP 接入」→「远程连接」展开「手动上传参考素材」，选择文件并确认上传，复制引用 ID 给使用同一账号的客户端。下载时可直接打开私密链接。
+如果客户端无法读写本机文件，在网页「MCP 接入」→「远程连接」展开「手动上传参考素材」，选择文件并确认上传，复制引用 ID 给使用同一账号的客户端。生成结果仍可从网页「我的作品 → 生成任务」查看和下载。
 
 ### 服务端部署与授权
 
@@ -155,9 +155,9 @@ agy mcp add --env "CREATIVEONE_ORIGIN=$CREATIVEONE_ORIGIN" \
 | `generate_image`、`generate_video` | 传 `operationId`、`model`、`preset`、`prompt`，可选 `parameters` 和按顺序排列的 `references` ID 数组 |
 | `generate_music` | 传 `operationId`、`model`、`mode`（song 或 instrumental）与 `description`。描述中可包含歌词 |
 | `confirm_action` | 聊天预览后使用原 `previewId`，用户明确同意时传 `decision: "submit"`，拒绝时传 `decision: "cancel"` |
-| `get_job` | 使用原 `operationId` 获取状态和全部可用输出 |
+| `get_job` | 使用原 `operationId` 获取状态和全部可用输出；可用 `outputMode` 只查状态或只预览 |
 | `preview_output` | 用 `operationId` 和 `outputId` 查看图片缩略图，不写工作目录 |
-| `download_output` | 使用 `operationId`、`outputId`、`path` 保存单个作品，多个输出分别下载 |
+| `download_output` | 使用 `operationId`、`outputId` 保存单个原件；可选 `path`，默认在工作目录以输出 ID 命名 |
 
 每次新创作先取选项。调用方须在提交前保留操作 ID、原请求和会话归属。相同用户和操作 ID 由服务端去重。收到 queued 或 running 表示已受理。断连、unknown 或冲突时只查询原 ID，勿自动换号请求。修改创作内容须取得新的确认。同账号作品的输出 ID 可直接用作后续参考素材。
 

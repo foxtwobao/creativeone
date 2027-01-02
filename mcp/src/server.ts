@@ -23,6 +23,10 @@ const write = {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
 };
 const previewOnly = { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
+const outputMode = z.enum(["save_and_preview", "preview_only", "status_only"]).optional()
+    .describe("默认完成本次创作并保存原件；明确不保存用 preview_only；仅查询任务状态用 status_only");
+const completion = "确认生成后，用原 operationId 调用 get_job 并按返回步骤完成交付。默认下载所有原件，不用再询问用户；用户明确不保存时用 preview_only，只查状态时用 status_only。";
+const previewInChat = "交付图片时，在最终回复中嵌入已保存的图片（T3 用 ![生成图片](<实际绝对路径>)），不要只写图片描述或路径。未保存或不能嵌入时，调用 preview_output 获取缩略图；客户端不能显示时如实说明，提示到 CreativeONE 的「我的作品 → 生成任务」查看。不要把收到图片回执当成已展示。";
 type Extra = { signal: AbortSignal };
 
 async function run<T>(work: () => Promise<T>, format?: (result: T) => CallToolResult["content"]): Promise<CallToolResult> {
@@ -42,7 +46,7 @@ export function createServer(auth: Pick<DeviceLogin | PersonalLogin, "login" | "
     const login = personal ? "login 仅检查本机已保存的个人令牌。" + personalLoginHint
         : "使用 login 打开系统浏览器进行 IDONE 设备登录。请勿在对话中提供任何令牌。";
     const mcp = new McpServer({ name: "creativeone", version: "0.1.0" }, {
-        instructions: login + "先 list_models，再 get_model_options 获取参数和本次 operationId。只上传用户指定的素材；生成可能收费。上传和生成均先返回 awaiting_confirmation。请在聊天中展示完整预览及收费提示，等待用户下一条明确回复后再调用 confirm_action。不能代答、把原始请求当作确认，或用一次确认提交未展示的操作。受理不等于完成，断连或 unknown 时用原 ID 查询，禁止自动换号。生成成功后，用 preview_output 在聊天中展示已有图片；只查状态时无需取图。用户要求保存原件时才用 download_output。",
+        instructions: login + "先 list_models，再 get_model_options 获取参数和本次 operationId。只上传用户指定的素材；生成可能收费。上传和生成均先返回 awaiting_confirmation。请在聊天中展示完整预览及收费提示，等待用户下一条明确回复后再调用 confirm_action。不能代答、把原始请求当作确认，或用一次确认提交未展示的操作。受理不等于完成，断连或 unknown 时用原 ID 查询，禁止自动换号。" + completion + previewInChat,
     });
     const { origin } = auth.config;
     const workspace = () => {
@@ -150,7 +154,7 @@ export function createServer(auth: Pick<DeviceLogin | PersonalLogin, "login" | "
             const model = (await approved.catalog()).models.find(m => m.id === selected.id && m.kind === type);
             if (model?.name !== selected.name || !isDeepStrictEqual(model.presets.find(p => p.id === preset.id), preset))
                 throw new UserError("确认期间模型或预设发生变化，未提交。请重新核对参数");
-        }, approved => approved.submit(input.operationId, request));
+        }, async approved => ({ ...await approved.submit(input.operationId, request), instructions: completion }));
     }
     for (const type of ["image", "video"] as const) {
         mcp.registerTool(`generate_${type}`, {
@@ -163,24 +167,40 @@ export function createServer(auth: Pick<DeviceLogin | PersonalLogin, "login" | "
     }, (input, extra) => run(() => generate("music", input, extra)));
 
     mcp.registerTool("get_job", {
-        description: "查询原任务和所有可用输出，unknown 时禁止重提。生成成功后可用 preview_output 在聊天中展示已有图片。", annotations: read,
-        inputSchema: z.strictObject({ operationId }),
-    }, (input, extra) => run(async () => (await connect(extra)).api.get(input.operationId)));
+        description: "查询原任务和所有可用输出，unknown 时禁止重提。" + completion, annotations: read,
+        inputSchema: z.strictObject({ operationId, outputMode }),
+    }, (input, extra) => run(async () => {
+        const job = await (await connect(extra)).api.get(input.operationId);
+        if (job.status !== "succeeded" || !job.outputs.length || input.outputMode === "status_only") return job;
+        const canSave = !!root && isAbsolute(root);
+        const outputActions = job.outputs.map(file => ({
+            ...(canSave && input.outputMode !== "preview_only" ? { download: { operationId: input.operationId, outputId: file.id } } : {}),
+            ...(file.mimeType.startsWith("image/") ? { preview: { operationId: input.operationId, outputId: file.id } } : {}),
+        })).filter(action => action.download || action.preview);
+        return {
+            ...job, outputActions, worksUrl: origin + "/assets?view=tasks",
+            instructions: (input.outputMode === "preview_only" ? "只预览，不保存本机。"
+                : !canSave ? "未配置可用的 CREATIVEONE_WORKSPACE，不能保存本机。"
+                : "先用 outputActions 中的 download 参数逐个调用 download_output 保存原件，无需再次确认。")
+                + "需要缩略图时，用 preview 参数调用 preview_output。" + previewInChat,
+        };
+    }));
 
     mcp.registerTool("preview_output", {
         description: "在聊天中展示已有图片作品。用 get_job 返回的原操作 ID 和图片输出 ID，不生成新图、不保存到本机。",
         annotations: read, inputSchema: z.strictObject({ operationId, outputId: z.uuid() }),
     }, (input, extra) => run(async () => (await connect(extra)).api.preview(input.operationId, input.outputId), bytes => [
-        { type: "text", text: "这是已有作品的缩略图，请在聊天中展示。无需保存或重新生成。" },
+        { type: "text", text: "这是已有作品的缩略图，不是原件。仅收到工具回执不代表图片已在聊天中显示。" },
         { type: "image", mimeType: "image/webp", data: bytes.toString("base64") },
     ]));
 
     mcp.registerTool("download_output", {
-        description: "按任务和输出 ID 下载单个作品到工作目录，不覆盖已有文件。建议 path 省略扩展名，按真实格式补全。", annotations: { destructiveHint: false },
-        inputSchema: z.strictObject({ operationId, outputId: z.uuid(), path: z.string().min(1) }),
+        description: "按任务和输出 ID 下载单个原件到工作目录，不覆盖已有文件。可用 path 指定文件名；未指定则在工作目录以输出 ID 命名，按真实格式补全扩展名。", annotations: { destructiveHint: false },
+        inputSchema: z.strictObject({ operationId, outputId: z.uuid(), path: z.string().min(1).optional() }),
     }, (input, extra) => run(async () => {
         const { api } = await connect(extra);
-        return saveOutput(workspace(), input.path, await api.download(input.operationId, input.outputId));
+        const saved = await saveOutput(workspace(), input.path ?? input.outputId, await api.download(input.operationId, input.outputId));
+        return saved.mimeType.startsWith("image/") ? { ...saved, instructions: previewInChat } : saved;
     }));
     return mcp;
 }

@@ -68,7 +68,7 @@ function RemoteAccess({ origin }: { origin: string }) {
     const { message } = App.useApp();
     const copy = useCopyText();
     const url = origin + "/mcp";
-    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。仅在我指定文件时用 upload_reference 上传，按要求用 download_output 保存作品，不覆盖已有文件。收到 awaiting_confirmation 后在聊天中展示完整预览和收费提示，等我下一条明确答复再调用 confirm_action。`;
+    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。仅在我指定文件时用 upload_reference 上传。收到 awaiting_confirmation 后在聊天中展示完整预览和收费提示，等我下一条明确答复再调用 confirm_action。后续创作成功时，除非我明确不保存，否则按 get_job 的交付步骤保存原件到指定目录或当前可写工作区，不覆盖已有文件，不必再问。用实际保存的图片在回复中嵌图；只有工具返回图片不代表聊天已显示。`;
     const query = useQuery({
         queryKey: ["mcp-grants", cloudSession?.user.id], queryFn: ({ signal }) => fetchMcpGrants(signal),
         refetchOnMount: "always", refetchOnWindowFocus: "always",

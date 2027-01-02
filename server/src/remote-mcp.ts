@@ -31,6 +31,10 @@ const upload = z.strictObject({
 });
 const read = { readOnlyHint: true }, write = { readOnlyHint: false, destructiveHint: true, idempotentHint: true };
 const previewOnly = { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
+const outputMode = z.enum(["save_and_preview", "preview_only", "status_only"]).optional()
+    .describe("默认完成本次创作并保存原件；明确不保存用 preview_only；仅查询任务状态用 status_only");
+const completion = "确认生成后，用原 operationId 调用 get_job 并按返回步骤完成交付。默认下载所有原件，不用再询问用户；用户明确不保存时用 preview_only，只查状态时用 status_only。";
+const previewInChat = "交付图片时，在最终回复中嵌入已保存的图片（T3 用 ![生成图片](<实际绝对路径>)），不要只写图片描述或路径。未保存或不能嵌入时，调用 preview_output 获取缩略图；客户端不能显示时如实说明，提示到 CreativeONE 的「我的作品 → 生成任务」查看。不要把收到图片回执当成已展示。";
 type Extra = { signal: AbortSignal };
 
 async function run<T>(work: () => Promise<T>, format?: (result: T) => CallToolResult["content"]): Promise<CallToolResult> {
@@ -56,7 +60,7 @@ async function run<T>(work: () => Promise<T>, format?: (result: T) => CallToolRe
 function remoteServer({ origin, userId, grant, pat }: Identity) {
     const auth = [origin, userId, grant ?? pat];
     const mcp = new McpServer({ name: "creativeone", version: "0.1.0" }, {
-        instructions: "先 list_models，再 get_model_options 获取参数和 operationId。仅对用户指定的本机文件调用 upload_reference，确认后用本机 HTTP 工具上传原文件，返回的 id 用于 references。不要将参考文件内容放进对话。上传和生成均先返回 awaiting_confirmation。请在聊天中展示完整预览及收费提示，等待用户下一条明确回复后再调用 confirm_action。不能代答、把原始请求当作确认，或用一次确认提交未展示的操作。断连或状态不明时用原 ID 查询，禁止自动重提。生成成功后，用 preview_output 在聊天中展示已有图片；只查状态时无需取图。用户要求保存原件时才用 download_output。不要公开临时链接。",
+        instructions: "先 list_models，再 get_model_options 获取参数和 operationId。仅对用户指定的本机文件调用 upload_reference，确认后用本机 HTTP 工具上传原文件，返回的 id 用于 references。不要将参考文件内容放进对话。上传和生成均先返回 awaiting_confirmation。请在聊天中展示完整预览及收费提示，等待用户下一条明确回复后再调用 confirm_action。不能代答、把原始请求当作确认，或用一次确认提交未展示的操作。断连或状态不明时用原 ID 查询，禁止自动重提。不要公开临时链接。" + completion + previewInChat,
     });
     async function account() {
         const user = (await db.query(`SELECT * FROM users WHERE id=$2 AND issuer=$4 AND
@@ -122,7 +126,8 @@ function remoteServer({ origin, userId, grant, pat }: Identity) {
         if (!submit) return { status: "cancelled" };
         const user = await account();
         signal.throwIfAborted();
-        return submitCreativeJob(user, randomUUID(), row.operation, row.payload.request, row.payload.expected);
+        const job = await submitCreativeJob(user, randomUUID(), row.operation, row.payload.request, row.payload.expected);
+        return { ...job, instructions: completion };
     }
     mcp.registerTool("confirm_action", {
         description: "仅在展示预览后收到用户新回复时处理。明确同意传 submit，拒绝传 cancel。不可代答或修改已确认的文件和生成内容。", annotations: write,
@@ -172,8 +177,23 @@ function remoteServer({ origin, userId, grant, pat }: Identity) {
     }
     mcp.registerTool("generate_music", { description: "预览歌曲或纯音乐生成，聊天确认后才提交，可能收费。曲风、乐器、情绪和歌词写在 description。", annotations: previewOnly, inputSchema: music },
         (input, extra) => run(() => generate("music", input, extra)));
-    mcp.registerTool("get_job", { description: "查询生成进度与所有可用输出，unknown 时禁止重提。生成成功后可用 preview_output 在聊天中展示已有图片。", annotations: read, inputSchema: z.strictObject({ operationId }) },
-        input => run(() => getCreativeJob(userId, input.operationId)));
+    mcp.registerTool("get_job", {
+        description: "查询生成进度与所有可用输出，unknown 时禁止重提。" + completion,
+        annotations: read, inputSchema: z.strictObject({ operationId, outputMode }),
+    }, input => run(async () => {
+        const job = await getCreativeJob(userId, input.operationId);
+        if (job.status !== "succeeded" || !job.outputs.length || input.outputMode === "status_only") return job;
+        const outputActions = job.outputs.map(file => ({
+            ...(input.outputMode === "preview_only" ? {} : { download: { operationId: input.operationId, outputId: file.id } }),
+            ...(file.mimeType.startsWith("image/") ? { preview: { operationId: input.operationId, outputId: file.id } } : {}),
+        })).filter(action => action.download || action.preview);
+        return {
+            ...job, outputActions, worksUrl: origin + "/assets?view=tasks",
+            instructions: (input.outputMode === "preview_only" ? "只预览，不保存本机。"
+                : "先用 outputActions 中的 download 参数逐个调用 download_output，按其返回说明在本机保存原件，无需再次确认。无本机写入权限时说明未保存。")
+                + "需要缩略图时，用 preview 参数调用 preview_output。" + previewInChat,
+        };
+    }));
     mcp.registerTool("preview_output", {
         description: "在聊天中展示已有图片作品。用 get_job 返回的原操作 ID 和图片输出 ID，不生成新图、不保存到本机。",
         annotations: read, inputSchema: z.strictObject({ operationId, outputId: z.uuid() }),
@@ -181,11 +201,11 @@ function remoteServer({ origin, userId, grant, pat }: Identity) {
         await account();
         return readCreativeImagePreview(userId, input.operationId, input.outputId, extra.signal);
     }, bytes => [
-        { type: "text", text: "这是已有作品的缩略图，请在聊天中展示。无需保存或重新生成。" },
+        { type: "text", text: "这是已有作品的缩略图，不是原件。仅收到工具回执不代表图片已在聊天中显示。" },
         { type: "image", mimeType: "image/webp", data: bytes.toString("base64") },
     ]));
     mcp.registerTool("download_output", {
-        description: "获取作品下载地址与校验信息。有本机写入权限时按用户要求下载到指定目录，不覆盖已有文件。链接 10 分钟有效，勿公开。", inputSchema: z.strictObject({ operationId, outputId: z.uuid() }),
+        description: "获取原件下载地址与校验信息。完成本次创作时默认下载到用户指定目录或当前可写工作区，不覆盖已有文件。链接 10 分钟有效，勿公开。", inputSchema: z.strictObject({ operationId, outputId: z.uuid() }),
     }, input => run(async () => {
         const file = (await getCreativeJob(userId, input.operationId)).outputs.find(f => f.id === input.outputId);
         if (!file) throw new HttpError(404, "not_found");
@@ -195,7 +215,8 @@ function remoteServer({ origin, userId, grant, pat }: Identity) {
             [digest(ticket), origin, userId, grant, pat, input.operationId, { outputId: file.id }]);
         return {
             ...file, method: "GET", url: origin + "/api/mcp/download/" + ticket, expiresIn: 600,
-            instructions: "用户要求保存时，核对本站地址，用本机 HTTP 工具 GET 到临时文件，不跟随重定向，不附加凭据。核对状态 200、bytes 和 SHA-256 后，在用户指定目录以匹配格式的新文件名保存，不覆盖已有文件。只在成功后报告实际路径。无法写入时把私密链接交给当前用户。",
+            instructions: "核对本站地址，用本机 HTTP 工具 GET 到临时文件，不跟随重定向，不附加凭据。核对状态 200、bytes 和 SHA-256 后，在用户指定目录（未指定则用当前可写工作区）以匹配格式的新文件名保存，不覆盖已有文件。只在成功后报告实际路径；无法写入时说明未保存，作品仍在 CreativeONE。"
+                + (file.mimeType.startsWith("image/") ? "不要把临时链接或原始 Base64 当作聊天图片。" + previewInChat : ""),
         };
     }));
     return mcp;

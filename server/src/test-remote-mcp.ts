@@ -248,6 +248,12 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         const job = await again.call("get_job", { operationId: img.operationId });
         assert.equal(job.status, "succeeded");
         const output = { operationId: img.operationId, outputId: job.outputs[0].id };
+        assert.deepEqual(job.outputActions, [{ download: output, preview: output }]);
+        assert.match(job.instructions, /download_output.*无需再次确认.*!\[生成图片\]/);
+        assert.equal(job.worksUrl, origin + "/assets?view=tasks");
+        const previewOnly = await again.call("get_job", { operationId: img.operationId, outputMode: "preview_only" });
+        assert.deepEqual(previewOnly.outputActions, [{ preview: output }]);
+        assert.equal((await again.call("get_job", { operationId: img.operationId, outputMode: "status_only" })).outputActions, undefined);
         const chatImage = await again.client.callTool({ name: "preview_output", arguments: output }) as CallToolResult;
         assert.ok(!chatImage.isError);
         const visual = chatImage.content.find(part => part.type === "image");
@@ -255,8 +261,9 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         assert.equal((await sharp(Buffer.from(visual.data, "base64")).metadata()).format, "webp");
         await again.call("preview_output", { ...output, outputId: randomUUID() }, true);
         assert.equal((await db.query("SELECT id FROM generation_tasks WHERE integration_operation=$1", [img.operationId])).rowCount, 1);
-        const link = await again.call("download_output", { operationId: img.operationId, outputId: job.outputs[0].id });
+        const link = await again.call("download_output", job.outputActions[0].download);
         assert.equal(link.method, "GET");
+        assert.match(link.instructions, /SHA-256.*可写工作区/);
         const download = await fetch(link.url, { method: link.method, redirect: "error" });
         assert.equal(download.headers.get("content-type"), "image/png");
         const downloaded = Buffer.from(await download.arrayBuffer());
