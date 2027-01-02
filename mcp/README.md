@@ -25,6 +25,10 @@ agy mcp add --type http creativeone https://creative.example.com/mcp
 
 远程模式支持图片、视频、歌曲和纯音乐生成。调用 `get_model_options` 保留本次 `operationId`，可引用当前账号已有的素材或作品输出 ID。生成工具只返回预览，不提交。客户端在聊天中展示完整预览和收费提示，等你明确答复后才用 `previewId` 调用 `confirm_action`。预览有效期为 10 分钟。服务端无法独立核实对话中的答复，请只授权可信客户端。断线先用 `get_job` 查询原任务。`download_output` 返回有效期 10 分钟的私密链接，持有链接的人可下载，请勿公开。客户端可以使用本机文件和网络工具完成传输，不依赖本地 MCP 程序。
 
+生成预览包含网页同源的公开报价，也可单独用 `get_model_price` 查询。按返回币种、单位和适用条件展示单价或区间。报价不完整或缺失时直接说明，不能当成零元或最终账单。
+
+生成成功后可用 `preview_output` 在支持 MCP 图片内容的客户端直接查看缩略图。它只读取 `get_job` 列出的当前账号图片，不重新生成、不保存原图到本机，也不公开下载链接。需要原图时再用 `download_output`；不能渲染图片内容的客户端仍可下载原图。
+
 ### 远程上传和本地保存
 
 可以直接告诉客户端「把我选中的照片传到 CreativeONE 素材库，用它做参考图，生成后把作品保存到下载目录」。上传和生成分别确认。远程终端只能操作它所在机器可访问的文件。
@@ -146,11 +150,13 @@ agy mcp add --env "CREATIVEONE_ORIGIN=$CREATIVEONE_ORIGIN" \
 | `login` | 检查已保存的个人令牌并返回账号名，设备模式下启动浏览器授权 |
 | `list_models` | 读取动态目录，可用 `kind` 过滤 image、video、music |
 | `get_model_options` | 用 `model` ID 读取参数、约束、预设、文件上限和一次新创作的 `operationId` |
+| `get_model_price` | 用 `model` ID 查询公开报价，不提交任务 |
 | `upload_reference` | 指定 `path`，确认后上传原始文件，返回素材 ID |
 | `generate_image`、`generate_video` | 传 `operationId`、`model`、`preset`、`prompt`，可选 `parameters` 和按顺序排列的 `references` ID 数组 |
 | `generate_music` | 传 `operationId`、`model`、`mode`（song 或 instrumental）与 `description`。描述中可包含歌词 |
 | `confirm_action` | 聊天预览后使用原 `previewId`，用户明确同意时传 `decision: "submit"`，拒绝时传 `decision: "cancel"` |
 | `get_job` | 使用原 `operationId` 获取状态和全部可用输出 |
+| `preview_output` | 用 `operationId` 和 `outputId` 查看图片缩略图，不写工作目录 |
 | `download_output` | 使用 `operationId`、`outputId`、`path` 保存单个作品，多个输出分别下载 |
 
 每次新创作先取选项。调用方须在提交前保留操作 ID、原请求和会话归属。相同用户和操作 ID 由服务端去重。收到 queued 或 running 表示已受理。断连、unknown 或冲突时只查询原 ID，勿自动换号请求。修改创作内容须取得新的确认。同账号作品的输出 ID 可直接用作后续参考素材。

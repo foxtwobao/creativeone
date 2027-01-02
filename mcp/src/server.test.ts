@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,11 @@ const config = { origin: "https://creative.test", issuer: "https://id.test", dis
 const info = { name: "test", version: "1" };
 const image = { operationId: randomUUID(), model: "id-image", preset: "default", prompt: "海报" };
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6swAAAABJRU5ErkJggg==", "base64");
+const webp = Buffer.from("UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA=", "base64");
+const price = {
+    status: "available", currency: "USD", queriedAt: "2026-08-22T00:00:00Z",
+    tiers: [{ condition: "2K", metrics: [{ metric: "image", label: "输出图片", minAmount: "0.125000000000000001", maxAmount: "0.25", unit: "image", unitLabel: "张" }] }],
+};
 
 test("真实 stdio 子进程可发现全部工具，无需登录或已打开网页", async t => {
     const client = new Client(info);
@@ -25,7 +30,7 @@ test("真实 stdio 子进程可发现全部工具，无需登录或已打开网�
         env: { CREATIVEONE_ORIGIN: config.origin },
     }));
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(t => t.name).sort(), ["login", "list_models", "get_model_options", "upload_reference", "generate_image", "generate_video", "generate_music", "get_job", "download_output", "confirm_action"].sort());
+    assert.deepEqual(tools.map(t => t.name).sort(), ["login", "list_models", "get_model_options", "get_model_price", "upload_reference", "generate_image", "generate_video", "generate_music", "get_job", "preview_output", "download_output", "confirm_action"].sort());
     assert.match(tools.find(tool => tool.name === "login")!.description!, /MCP 接入.*creativeone-mcp login/);
     for (const tool of tools) {
         assert.equal(tool.inputSchema.additionalProperties, false);
@@ -48,7 +53,7 @@ async function setup(t: TestContext, { form = true, personal = false } = {}) {
     }) : { config, login: async () => user, session: async () => ({ ...user }) };
     const server = createServer(auth, root);
     const client = new Client(info, { capabilities: form ? { elicitation: { form: {} } } : {} });
-    const state = { formRequests: 0, response: "ok" };
+    const state = { formRequests: 0, response: "ok", price: "available" };
     const writes: Request[] = [];
     const ids = [randomUUID(), randomUUID()];
     if (form) client.setRequestHandler(ElicitRequestSchema, () => {
@@ -80,8 +85,16 @@ async function setup(t: TestContext, { form = true, personal = false } = {}) {
                 defaults: { image: image.model }, submission: { maxReferenceImageBytes: png.length, maxReferenceMediaBytes: png.length },
             });
         }
+        if (/^models\/[^/]+\/pricing$/.test(path)) {
+            return Response.json(state.price === "unavailable" ? { status: "unavailable", tiers: [], note: "暂无公开报价" }
+                : { ...price, status: state.price, internal: "private-upstream-error" });
+        }
         if (path === "references") return Response.json({ id: ids[0], kind: "image", bytes: png.length, mimeType: "image/png" }, { status: 201 });
-        const [, operationId, , outputId] = path.split("/");
+        const [, operationId, , outputId, view] = path.split("/");
+        if (view === "preview") {
+            if (outputId !== ids[1]) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+            return new Response(webp, { headers: { "content-type": "image/webp" } });
+        }
         if (outputId) {
             assert.equal(outputId, ids[1]);
             return new Response(png, { headers: { "content-type": "image/png" } });
@@ -140,6 +153,7 @@ test("客户端即使声明表单能力，上传和各类生成也只在聊天�
     assert.equal(preview.details.操作ID, options.operationId);
     assert.equal(preview.details.内容, image.prompt);
     assert.deepEqual(preview.details.参数, { quality: "high" });
+    assert.deepEqual(preview.details.报价, price);
     assert.match(preview.action, /收费/);
     assert.match(preview.instructions, /聊天.*下一条/);
     assert.equal(writes.length, 1);
@@ -168,6 +182,29 @@ test("客户端即使声明表单能力，上传和各类生成也只在聊天�
     const saved = await call("download_output", { operationId: result.operationId, outputId: outputs[1].id, path: "out/image" });
     assert.deepEqual(await readFile(saved.path), png);
     assert.equal(state.formRequests, 0);
+});
+
+test("聊天报价保留公开币种、档位和精度，无报价不报零且不创建任务", async t => {
+    const { call, state, writes } = await setup(t);
+    assert.deepEqual(await call("get_model_price", { model: image.model }), price);
+    state.price = "partial";
+    const partial = await call("generate_image", image);
+    assert.deepEqual(partial.details.报价, { ...price, status: "partial" });
+    state.price = "unavailable";
+    assert.deepEqual((await call("generate_image", image)).details.报价,
+        { status: "unavailable", tiers: [], note: "暂无公开报价" });
+    assert.equal(writes.length, 0);
+});
+
+test("直接在聊天返回已有作品的 WebP 图片内容，不写文件或提交任务", async t => {
+    const { call, client, ids, root, writes } = await setup(t);
+    const input = { operationId: image.operationId, outputId: ids[1] };
+    const result = await client.callTool({ name: "preview_output", arguments: input }) as CallToolResult;
+    assert.ok(!result.isError);
+    assert.deepEqual(result.content[1], { type: "image", mimeType: "image/webp", data: webp.toString("base64") });
+    assert.match(await call("preview_output", { ...input, outputId: randomUUID() }, true), /not_found/);
+    assert.deepEqual(await readdir(root), []);
+    assert.equal(writes.length, 0);
 });
 
 test("不能用模型参数绕过聊天确认，非法选择不会提交", async t => {

@@ -41,6 +41,16 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
             return Response.json({ iss: authorization === "Bearer wrong-issuer" ? "https://wrong.test" : "https://idone.test", aud: "botone-client", sub: subject });
         }
         if (url === "https://enhancer.test/api/apps/keys/ensure") { keys++; if (unavailable) return Response.json({ error: "APP_SERVICE_UNAVAILABLE" }, { status: 503 }); if (keyDenied) return Response.json({ error: "APP_USER_AUTHORIZATION_REQUIRED" }, { status: 403 }); return Response.json({ status: "ready", tokenone_user_id: "42", api_key: { id: "701", key: "test-user-key", group_id: "8", status: "active" } }); }
+        if (url === "https://enhancer.test/api/apps/pricing") return Response.json({
+            app_id: "creativeone", currency: "USD", queried_at: "2026-08-22T00:00:00Z",
+            models: [{
+                model: "demo-image", status: "available", group: "server-only",
+                tiers: [{ condition: "2K", prices: [{ metric: "image", label: "输出图片", min_amount: "0.125000000000000001", max_amount: "0.25", unit: "image", unit_label: "张" }] }],
+            }, {
+                model: "demo-music", status: "partial", reason: "incomplete_pricing",
+                tiers: [{ condition: "", prices: [{ metric: "request", label: "成功请求", min_amount: "0.44", max_amount: "0.44", unit: "request", unit_label: "次" }] }],
+            }],
+        });
         if (url === "https://tokenone.test/v1/chat/completions") {
             posts++;
             if (loseResponse) throw new Error("response lost after dispatch");
@@ -596,6 +606,21 @@ test("Public creation: user sessions, CSRF, durable replay and recovery", { skip
             const { testRemoteMcp } = await import("./test-remote-mcp.js");
             await testRemoteMcp(subtest, base, alice, bob, secret, { image: png, video: videoBytes, audio: wavBytes });
             assert.ok(!userinfoRequests.some(value => value.includes("co_mcp_")));
+        });
+        await t.test("Authenticated stdio endpoints expose only public pricing and owned output previews", async () => {
+            const selected = catalog.models.find((m: any) => m.kind === "image" && m.name === "demo-image");
+            const quote = await bearer(`/models/${selected.id}/pricing`, "GET", undefined, secret);
+            assert.equal(quote.status, 200);
+            const body = await quote.json() as any;
+            assert.equal(body.tiers[0].metrics[0].minAmount, "0.125000000000000001");
+            assert.doesNotMatch(JSON.stringify(body), /server-only|group/);
+            const job = await (await bearer(`/jobs/${imageRun.operationId}`)).json() as any;
+            const path = `/jobs/${imageRun.operationId}/outputs/${job.outputs[0].id}/preview`;
+            const preview = await bearer(path, "GET", undefined, secret);
+            assert.equal(preview.status, 200);
+            assert.equal(preview.headers.get("content-type"), "image/webp");
+            assert.equal((await sharp(Buffer.from(await preview.arrayBuffer())).metadata()).format, "webp");
+            assert.equal((await bearer(path, "GET", undefined, "idone-bob")).status, 404);
         });
         const beforeRulesChangeKeys = keys;
         // Replays use accepted rules, even when current settings would reject these parameters.

@@ -2,7 +2,7 @@ import { Router, json, raw, type Response, type ErrorRequestHandler } from "expr
 import sharp from "sharp";
 import { fileTypeFromBuffer } from "file-type";
 import { randomUUID, createHash } from "node:crypto";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z, ZodError } from "zod";
 import { db, transaction } from "./db.js";
@@ -16,6 +16,8 @@ import { assertVideoDurations } from "./ai.js";
 import type { User } from "./auth.js";
 import { requireCreativeUser } from "./creative-user-auth.js";
 import { canonical, integrationModels, integrationRequest, integrationPath, type IntegrationSelection } from "./integration-models.js";
+import { readCreativeModelPrice } from "./account-pricing.js";
+import { ensureImagePreviewFile } from "./image-preview.js";
 
 const submission = z.object({ kind: z.enum(["image", "video", "music"]), model: z.string().min(1), preset: z.string().min(1).optional(), parameters: z.record(z.string(), z.unknown()).default({}), references: z.array(z.uuid()).default([]), prompt: z.string().refine(v => !!v.trim()) }).strict();
 const authorizationCodes = new Set(["APP_USER_LOGIN_REQUIRED", "APP_USER_AUTHORIZATION_REQUIRED", "EMAIL_NOT_VERIFIED"]);
@@ -157,21 +159,52 @@ export async function getCreativeJob(userId: string, operation: string) {
     if (!task) throw new HttpError(404, "not_found");
     return publicTask(task);
 }
-export async function sendCreativeOutput(res: Response, userId: string, operation: string, outputId: string) {
+async function creativeOutput(userId: string, operation: string, outputId: string) {
     const task = await findTask(db, userId, operation);
     if (!task) throw new HttpError(404, "not_found");
     const file = (await outputs(task)).find(f => f.id === outputId);
     if (!file) throw new HttpError(404, "not_found");
+    return file;
+}
+export async function readCreativeImagePreview(userId: string, operation: string, outputId: string, signal: AbortSignal) {
+    const file = await creativeOutput(userId, operation, outputId);
+    if (!file.mimeType.startsWith("image/")) throw new HttpError(415, "image_preview_only");
+    signal.throwIfAborted();
+    return readFile(await ensureImagePreviewFile(file.path), { signal });
+}
+export async function sendCreativeOutput(res: Response, userId: string, operation: string, outputId: string) {
+    const file = await creativeOutput(userId, operation, outputId);
     res.setHeader("Content-Type", file.mimeType);
     res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.sendFile(file.path, error => { if (error && !res.headersSent) res.status(404).json({ error: { code: "not_found" } }); else if (error) res.end(); });
 }
 integrationsRouter.get("/capabilities", async (_req, res) => { res.json(await creativeCatalog(res.locals.user)); });
+integrationsRouter.get("/models/:id/pricing", async (req, res) => {
+    const { models } = await creativeCatalog(res.locals.user);
+    const model = models.find(item => item.id === req.params.id);
+    if (!model) throw new HttpError(422, "selection_unavailable");
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    try {
+        const price = await readCreativeModelPrice(model, res.locals.requestId, controller.signal);
+        res.set("Cache-Control", "no-store").json(price);
+    } finally { res.off("close", cancel); }
+});
 integrationsRouter.put("/jobs/:operationId", async (req, res) => {
     const job = await submitCreativeJob(res.locals.user, res.locals.requestId, req.params.operationId, req.body);
     res.status(["queued", "running"].includes(job.status) ? 202 : 200).json(job);
 });
 integrationsRouter.get("/jobs/:operationId", async (req, res) => { res.json(await getCreativeJob(res.locals.user.id, req.params.operationId)); });
+integrationsRouter.get("/jobs/:operationId/outputs/:id/preview", async (req, res) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    try {
+        const bytes = await readCreativeImagePreview(res.locals.user.id, req.params.operationId, req.params.id, controller.signal);
+        res.set("Cache-Control", "no-store").type("image/webp").send(bytes);
+    } finally { res.off("close", cancel); }
+});
 integrationsRouter.get("/jobs/:operationId/outputs/:id", (req, res) => sendCreativeOutput(res, res.locals.user.id, req.params.operationId, req.params.id));
 integrationsRouter.use((_req, _res) => { throw new HttpError(404, "not_found"); });
 const errors: ErrorRequestHandler = (error, req, res, _next) => {

@@ -5,7 +5,8 @@ import { Agent, MockAgent } from "undici";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ElicitRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import sharp from "sharp";
 import { readAssets } from "./storage.js";
 import { db } from "./db.js";
 import { env, loginSites } from "./config.js";
@@ -149,7 +150,7 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         const formClient = await connect(pat, true);
         const { models } = await chat.call("list_models");
         const tools = (await chat.client.listTools()).tools.map(t => t.name);
-        assert.ok(tools.includes("confirm_action") && tools.includes("upload_reference"));
+        assert.ok(["confirm_action", "upload_reference", "get_model_price", "preview_output"].every(name => tools.includes(name)));
         const describeFile = (kind: keyof typeof files, fileName: string) => ({
             fileName, kind, bytes: files[kind].length, sha256: createHash("sha256").update(files[kind]).digest("hex"),
         });
@@ -218,13 +219,20 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         }
         assert.equal((await readAssets(alice)).length, 3);
         const input = async (kind: string, connection = chat) => {
-            const model = models.find((m: any) => m.kind === kind).id;
+            const model = models.find((m: any) => m.kind === kind && m.name === "demo-" + kind).id;
             const options = await connection.call("get_model_options", { model });
             return { model, operationId: options.operationId, ...(kind === "music" ? { mode: "song", description: "晨光" } : { preset: options.model.defaultPreset, prompt: "晨光" }) };
         };
         const img = { ...await input("image"), references: [uploaded.id] };
         const preview = await chat.call("generate_image", img);
         assert.equal(preview.status, "awaiting_confirmation");
+        const price = await chat.call("get_model_price", { model: img.model });
+        assert.equal(price.currency, "USD");
+        assert.equal(price.tiers[0].condition, "2K");
+        assert.equal(price.tiers[0].metrics[0].minAmount, "0.125000000000000001");
+        assert.equal(price.tiers[0].metrics[0].maxAmount, "0.25");
+        assert.doesNotMatch(JSON.stringify(price), /server-only|group/);
+        assert.deepEqual(preview.details.报价, price);
         const confirm = { previewId: preview.previewId, decision: "submit" };
         await formClient.call("confirm_action", confirm, true);
         await chat.call("get_job", { operationId: img.operationId }, true);
@@ -239,6 +247,14 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         await executeMediaTask(tasks.rows[0].id);
         const job = await again.call("get_job", { operationId: img.operationId });
         assert.equal(job.status, "succeeded");
+        const output = { operationId: img.operationId, outputId: job.outputs[0].id };
+        const chatImage = await again.client.callTool({ name: "preview_output", arguments: output }) as CallToolResult;
+        assert.ok(!chatImage.isError);
+        const visual = chatImage.content.find(part => part.type === "image");
+        assert.ok(visual && visual.mimeType === "image/webp");
+        assert.equal((await sharp(Buffer.from(visual.data, "base64")).metadata()).format, "webp");
+        await again.call("preview_output", { ...output, outputId: randomUUID() }, true);
+        assert.equal((await db.query("SELECT id FROM generation_tasks WHERE integration_operation=$1", [img.operationId])).rowCount, 1);
         const link = await again.call("download_output", { operationId: img.operationId, outputId: job.outputs[0].id });
         assert.equal(link.method, "GET");
         const download = await fetch(link.url, { method: link.method, redirect: "error" });
@@ -251,6 +267,9 @@ export async function testRemoteMcp(t: TestContext, base: string, alice: string,
         const videoPreview = await formClient.call("generate_video", video);
         assert.equal(musicPreview.status, "awaiting_confirmation");
         assert.equal(videoPreview.status, "awaiting_confirmation");
+        assert.equal(musicPreview.details.报价.status, "partial");
+        assert.equal(videoPreview.details.报价.status, "unavailable");
+        assert.deepEqual(videoPreview.details.报价.tiers, []);
         assert.match(musicPreview.instructions, /聊天.*下一条/);
         await formClient.call("get_job", { operationId: music.operationId }, true);
         assert.equal((await formClient.submit(musicPreview.previewId)).operationId, music.operationId);

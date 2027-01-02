@@ -17,6 +17,17 @@ const job = z.object({
     outputs: z.array(z.object({ id: z.uuid(), mimeType: z.string(), name: z.string() })),
     errorCode: z.string().optional(),
 });
+const modelPrice = z.object({
+    status: z.enum(["available", "partial", "unavailable"]), currency: z.literal("USD").optional(),
+    queriedAt: z.string().optional(), note: z.string().optional(),
+    tiers: z.array(z.object({
+        condition: z.string(),
+        metrics: z.array(z.object({
+            metric: z.string(), usageKey: z.string().optional(), label: z.string(),
+            minAmount: z.string(), maxAmount: z.string(), unit: z.string(), unitLabel: z.string(),
+        })),
+    })),
+});
 const reference = z.object({
     id: z.uuid(), kind: z.enum(["image", "video", "audio"]), mimeType: z.string(), bytes: z.number(),
     width: z.number().optional(), height: z.number().optional(), durationMs: z.number().optional(),
@@ -33,6 +44,7 @@ function failure(status: number, code: string, origin: string) {
         selection_unavailable: "所选模型或预设已变化，请重新获取选项并确认",
         invalid_parameters: "参数或素材组合不合法，请核对 get_model_options 的约束",
         unsupported_media: "不支持此素材格式",
+        image_preview_only: "仅支持图片作品的聊天预览",
         invalid_reference_media: "无法识别参考素材",
         invalid_reference_image: "无法解析参考图片",
         reference_media_too_large: "参考素材超出服务端限制",
@@ -75,8 +87,14 @@ export class CreativeApi {
     }
 
     async catalog() { return capabilities.parse(await (await this.request("capabilities")).json()); }
+    async price(model: string) { return modelPrice.parse(await (await this.request(`models/${encodeURIComponent(model)}/pricing`)).json()); }
     async upload(file: Blob) { return reference.parse(await (await this.request("references", "POST", file)).json()); }
     async get(id: string) { return job.parse(await (await this.request(`jobs/${id}`)).json()); }
+    async preview(id: string, outputId: string) {
+        const response = await this.request(`jobs/${id}/outputs/${outputId}/preview`);
+        if (response.headers.get("content-type") !== "image/webp") throw new UserError("服务端没有返回图片缩略图");
+        return Buffer.from(await response.arrayBuffer());
+    }
     download(id: string, outputId: string) { return this.request(`jobs/${id}/outputs/${outputId}`); }
 
     async submit(id: string, input: object) {

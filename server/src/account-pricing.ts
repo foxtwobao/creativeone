@@ -57,6 +57,17 @@ export async function readModelPricing(requestId: string, signal: AbortSignal): 
     return result;
 }
 
+export async function readCreativeModelPrice(model: { name: string; kind: string }, requestId: string, signal: AbortSignal) {
+    try {
+        const { queriedAt, currency, models } = await readModelPricing(requestId, signal);
+        const price = models.find(p => p.model === model.name && p.capability === (model.kind === "music" ? "audio" : model.kind));
+        if (price) return { status: price.status, currency, queriedAt, tiers: price.tiers, note: price.note };
+    } catch {
+        signal.throwIfAborted();
+    }
+    return { status: "unavailable" as const, tiers: [], note: "暂无公开报价，本次生成仍可能收费" };
+}
+
 export const accountPricingRouter = Router();
 accountPricingRouter.get("/account/balance", async (_req, res) => {
     const controller = new AbortController();
