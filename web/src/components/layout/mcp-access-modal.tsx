@@ -68,7 +68,7 @@ function RemoteAccess({ origin }: { origin: string }) {
     const { message } = App.useApp();
     const copy = useCopyText();
     const url = origin + "/mcp";
-    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。仅在我指定文件时用 upload_reference 上传，按要求用 download_output 保存作品，不覆盖已有文件。收到 awaiting_confirmation 后展示预览，等我明确答复再调用 confirm_action。`;
+    const prompt = `请为当前客户端添加名为 creativeone 的远程 MCP，使用 Streamable HTTP，地址为 ${url}。请发起 OAuth 浏览器授权，等我确认后调用 list_models 验证连接。无需安装本地程序，不要索取令牌或提交生成任务。若已配置同名服务，请先告诉我。仅在我指定文件时用 upload_reference 上传，按要求用 download_output 保存作品，不覆盖已有文件。收到 awaiting_confirmation 后在聊天中展示完整预览和收费提示，等我下一条明确答复再调用 confirm_action。`;
     const query = useQuery({
         queryKey: ["mcp-grants", cloudSession?.user.id], queryFn: ({ signal }) => fetchMcpGrants(signal),
         refetchOnMount: "always", refetchOnWindowFocus: "always",
@@ -103,7 +103,7 @@ function RemoteAccess({ origin }: { origin: string }) {
                 <h3 className="font-medium">已授权的客户端</h3>
                 <Button type="text" size="small" aria-label="刷新连接" icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void query.refetch()} />
             </div>
-            <p className="text-sm leading-6 text-muted-foreground">授权有效期 30 天。生成可能收费，优先弹窗确认，没有弹窗时由 AI 在对话中确认。手动创建的个人令牌在「手动配置」中管理。</p>
+            <p className="text-sm leading-6 text-muted-foreground">授权有效期 30 天。生成可能收费，须在聊天中回复确认后才提交。手动创建的个人令牌在「手动配置」中管理。</p>
             {query.isPending ? <Spin size="small" /> : query.isError ? <p role="alert">无法读取授权列表<Button type="link" onClick={() => void query.refetch()}>重试</Button></p>
                 : !query.data.grants.length ? <p className="text-sm text-muted-foreground">暂未连接客户端</p>
                 : <ul className="thin-scrollbar max-h-[32dvh] divide-y divide-border overflow-y-auto">
@@ -251,7 +251,7 @@ export default function McpAccessModal({ onClose }: { onClose: () => void }) {
                         <h3 className="font-medium">我的授权</h3>
                         <Button type="text" size="small" aria-label="刷新授权" icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void refetch()} />
                     </div>
-                    <p className="mt-1 text-sm leading-6 text-muted-foreground">生成可能收费。默认优先使用客户端弹窗，无法弹窗时由 AI 在对话中向你确认。令牌退出后仍有效，可随时撤销。</p>
+                    <p className="mt-1 text-sm leading-6 text-muted-foreground">生成可能收费，须在聊天中回复确认后才提交。令牌退出后仍有效，可随时撤销。</p>
                     {query.isPending ? <div className="pt-4 text-center"><Spin size="small" /></div>
                         : query.isError ? <p role="alert">暂时无法读取令牌列表<Button type="link" onClick={() => void query.refetch()}>重试</Button></p>
                         : !query.data.tokens.length ? <p className="pt-2 text-muted-foreground">还没有创建令牌</p>

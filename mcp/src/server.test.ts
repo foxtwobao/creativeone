@@ -37,7 +37,7 @@ test("真实 stdio 子进程可发现全部工具，无需登录或已打开网�
     }
 });
 
-async function setup(t: TestContext, mode: "form" | "chat" | "auto" = "auto", { form = true, personal = false, name = info.name } = {}) {
+async function setup(t: TestContext, { form = true, personal = false } = {}) {
     const root = await mkdtemp(join(tmpdir(), "creativeone-test-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     const user = { subject: "alice", name: "Alice", accessToken: "access-secret", refreshToken: "refresh-secret" };
@@ -46,21 +46,14 @@ async function setup(t: TestContext, mode: "form" | "chat" | "auto" = "auto", { 
         setPassword() { assert.fail("MCP 工具无权保存个人令牌"); },
         deletePassword() { assert.fail("MCP 工具无权清除个人令牌"); },
     }) : { config, login: async () => user, session: async () => ({ ...user }) };
-    const server = createServer(auth, root, mode === "auto" ? undefined : mode);
-    const client = new Client({ ...info, name }, { capabilities: form ? { elicitation: { form: {} } } : {} });
-    const state = { answer: "yes", response: "ok" };
-    const approvals: string[] = [], writes: Request[] = [];
+    const server = createServer(auth, root);
+    const client = new Client(info, { capabilities: form ? { elicitation: { form: {} } } : {} });
+    const state = { formRequests: 0, response: "ok" };
+    const writes: Request[] = [];
     const ids = [randomUUID(), randomUUID()];
-    if (form) client.setRequestHandler(ElicitRequestSchema, ({ params }) => {
-        approvals.push(params.message);
-        if (state.answer === "switch") user.subject = "bob";
-        if (state.answer === "replace") user.accessToken = "new-access-secret";
-        if (state.answer === "cancel") return { action: "cancel" };
-        if (state.answer === "decline") return { action: "decline" };
-        if (state.answer === "error") throw new Error("private-upstream-error");
-        if (state.answer === "malformed") return { action: "accept", content: { confirm: "true" } };
-        if (state.answer === "empty") return { action: "accept" };
-        return { action: "accept", content: { confirm: state.answer !== "no" } };
+    if (form) client.setRequestHandler(ElicitRequestSchema, () => {
+        state.formRequests++;
+        return { action: "decline" };
     });
     const [a, b] = InMemoryTransport.createLinkedPair();
     t.after(() => client.close());
@@ -110,129 +103,84 @@ async function setup(t: TestContext, mode: "form" | "chat" | "auto" = "auto", { 
         return fail ? first.text : JSON.parse(first.text);
     }
     const submit = (previewId: string, fail = false) => call("confirm_action", { previewId, decision: "submit" }, fail);
-    return { root, call, state, approvals, writes, ids, client, user, submit };
+    return { root, call, state, writes, ids, client, user, submit };
 }
 
-test("个人令牌由终端管理，MCP 只校验当前账号，撤销和确认时换令牌均阻止提交", async t => {
-    const { call, state, approvals, writes } = await setup(t, "form", { personal: true });
+test("个人令牌由终端管理，MCP 只校验当前账号并报告撤销", async t => {
+    const { call, state, writes, submit } = await setup(t, { personal: true });
     await call("login", { token: "co_pat_access-secret" }, true);
     assert.deepEqual(await call("login", {}), { name: "Alice", status: "signed_in" });
-    assert.equal((await call("generate_image", image)).status, "queued");
-    assert.doesNotMatch(approvals[0], /access-secret/);
+    const preview = await call("generate_image", image);
+    assert.equal(preview.status, "awaiting_confirmation");
+    assert.equal(writes.length, 0);
+    assert.equal((await submit(preview.previewId)).status, "queued");
     state.response = "revoked";
     for (const name of ["login", "list_models"]) assert.match(await call(name, {}, true), /已撤销.*MCP 接入.*creativeone-mcp login/);
-    state.response = "ok";
-    state.answer = "replace";
-    assert.match(await call("generate_image", { ...image, operationId: randomUUID() }, true), /凭据发生变化/);
     assert.equal(writes.length, 1);
 });
 
-test("登录、模型选择、真实文件字节、图像和视频、歌曲和纯音乐、查询与下载", async t => {
-    const { call, writes, root, approvals, ids } = await setup(t);
+test("客户端即使声明表单能力，上传和各类生成也只在聊天确认后执行", async t => {
+    const { call, writes, root, state, ids, submit, client } = await setup(t);
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === "confirm_action"));
     assert.deepEqual(await call("login", {}), { status: "signed_in", name: "Alice" });
     assert.deepEqual((await call("list_models", { kind: "image" })).models.map((m: { id: string }) => m.id), [image.model]);
     const options = await call("get_model_options", { model: image.model });
     assert.equal(options.model.defaultPreset, image.preset);
     await writeFile(join(root, "ref.png"), png);
-    const ref = await call("upload_reference", { path: "ref.png" });
+    const upload = await call("upload_reference", { path: "ref.png" });
+    assert.equal(upload.status, "awaiting_confirmation");
+    assert.match(upload.details.文件, /ref\.png$/);
+    assert.equal(writes.length, 0);
+    const ref = await submit(upload.previewId);
     assert.equal(ref.id, ids[0]);
     assert.deepEqual(Buffer.from(await writes[0].arrayBuffer()), png);
-    const result = await call("generate_image", { ...image, operationId: options.operationId, references: [ref.id] });
+    const preview = await call("generate_image", { ...image, operationId: options.operationId, references: [ref.id] });
+    assert.equal(preview.status, "awaiting_confirmation");
+    assert.equal(preview.details.账号, "Alice");
+    assert.equal(preview.details.操作ID, options.operationId);
+    assert.equal(preview.details.内容, image.prompt);
+    assert.deepEqual(preview.details.参数, { quality: "high" });
+    assert.match(preview.action, /收费/);
+    assert.match(preview.instructions, /聊天.*下一条/);
+    assert.equal(writes.length, 1);
+    const result = await submit(preview.previewId);
     assert.equal(result.status, "queued");
     assert.equal(result.operationId, options.operationId);
     assert.ok(writes[1].url.endsWith("/jobs/" + options.operationId));
     assert.deepEqual((await writes[1].json()).references, [ref.id]);
-    assert.match(approvals[1], /high/);
-    assert.match(approvals[1], /收费/);
-    assert.match(approvals[1], /海报/);
     const parameters = { seconds: 6, seed: 0, generateAudio: false };
-    await call("generate_video", { ...image, operationId: randomUUID(), model: "id-video", parameters, references: ids });
+    const video = await call("generate_video", { ...image, operationId: randomUUID(), model: "id-video", parameters, references: ids });
+    assert.equal(video.status, "awaiting_confirmation");
+    assert.equal(writes.length, 2);
+    await submit(video.previewId);
     assert.deepEqual((await writes[2].json()).parameters, parameters);
     for (const mode of ["song", "instrumental"]) {
-        await call("generate_music", { operationId: randomUUID(), model: "id-music", mode, description: "轻快" });
-        assert.deepEqual(await writes.at(-1)!.json(), { model: "id-music", preset: mode, kind: "music", parameters: { mode }, prompt: "轻快", references: [] });
+        const before = writes.length;
+        const operationId = randomUUID();
+        const music = await call("generate_music", { operationId, model: "id-music", mode, description: "轻快" });
+        assert.equal(music.status, "awaiting_confirmation");
+        assert.equal(writes.length, before);
+        assert.equal((await submit(music.previewId)).operationId, operationId);
+        assert.deepEqual(await writes[before].json(), { model: "id-music", preset: mode, kind: "music", parameters: { mode }, prompt: "轻快", references: [] });
     }
     const { outputs } = await call("get_job", { operationId: result.operationId });
     assert.equal(outputs.length, 2);
     const saved = await call("download_output", { operationId: result.operationId, outputId: outputs[1].id, path: "out/image" });
     assert.deepEqual(await readFile(saved.path), png);
+    assert.equal(state.formRequests, 0);
 });
 
-test("不能以模型参数、取消、空确认、否定或切换账号绕过确认", async t => {
-    const { call, state, writes, approvals, root } = await setup(t, "form");
+test("不能用模型参数绕过聊天确认，非法选择不会提交", async t => {
+    const { call, writes } = await setup(t);
     await call("generate_image", { ...image, confirmed: true }, true);
     await call("generate_video", image, true);
     await call("generate_image", { ...image, preset: "stale" }, true);
-    assert.equal(approvals.length, 0);
-    await writeFile(join(root, "ref.png"), png);
-    state.answer = "no";
-    await call("upload_reference", { path: "ref.png" }, true);
-    for (const [answer, reason] of Object.entries({
-        cancel: /客户端返回取消/, decline: /拒绝/, empty: /未返回有效/, no: /未勾选/,
-        error: /表单调用失败/, malformed: /错误码 -32602/, switch: /账号或凭据发生变化/,
-    })) {
-        state.answer = answer;
-        assert.match(await call("generate_image", image, true), reason);
-    }
-    assert.equal(approvals.length, 8);
     assert.equal(writes.length, 0);
 });
 
-test("严格表单模式下客户端无表单能力时不提交", async t => {
-    const { call, writes } = await setup(t, "form", { form: false });
-    assert.match(await call("generate_image", image, true), /不支持/);
-    assert.equal(writes.length, 0);
-});
-
-test("显式表单模式只提供 9 个工具，不允许走对话确认", async t => {
-    const { client, submit, call, approvals, writes } = await setup(t, "form", { name: "antigravity-client" });
-    const { tools } = await client.listTools();
-    assert.equal(tools.length, 9);
-    assert.ok(!tools.some(tool => tool.name === "confirm_action"));
-    await submit(randomUUID(), true);
-    assert.equal(writes.length, 0);
-    assert.equal((await call("generate_image", image)).status, "queued");
-    assert.equal(approvals.length, 1);
-});
-
-test("默认优先使用原生表单，拒绝和未勾选均停止，表单调用异常才改为预览", async t => {
-    const { call, state, submit, writes, approvals } = await setup(t, "auto", { name: "codex" });
-    state.answer = "decline";
-    assert.match(await call("generate_image", image, true), /拒绝/);
-    state.answer = "no";
-    assert.match(await call("generate_image", image, true), /未勾选/);
-    state.answer = "error";
-    const preview = await call("generate_image", image);
-    assert.equal(preview.status, "awaiting_confirmation");
-    assert.equal(approvals.length, 3);
-    assert.equal(writes.length, 0);
-    assert.equal((await submit(preview.previewId)).operationId, image.operationId);
-    assert.equal(writes.length, 1);
-    assert.equal(approvals.length, 3);
-});
-
-test("客户端静默取消时停止，同一操作再次发起时只给预览，不影响其他操作", async t => {
-    const { call, state, submit, approvals, writes } = await setup(t, "auto", { name: "antigravity-client" });
-    state.answer = "cancel";
-    assert.match(await call("generate_image", image, true), /客户端返回取消.*改用对话确认/);
-    const preview = await call("generate_image", image);
-    assert.equal(preview.status, "awaiting_confirmation");
-    assert.equal(preview.details.操作ID, image.operationId);
-    assert.equal(approvals.length, 1);
-    assert.equal(writes.length, 0);
-    assert.equal((await submit(preview.previewId)).operationId, image.operationId);
-    state.answer = "yes";
-    const fresh = await call("generate_image", { ...image, operationId: randomUUID() });
-    assert.equal(fresh.status, "queued");
-    assert.equal(approvals.length, 2);
-    assert.equal(writes.length, 2);
-});
-
-test("表单缺少确认值只给预览，预设或文件被替换时不会提交", async t => {
+test("预览后的预设或文件被替换时不会提交", async t => {
     const { call, state, submit, root, writes } = await setup(t);
-    state.answer = "empty";
     const preview = await call("generate_image", image);
-    assert.match(preview.reason, /未返回有效/);
     state.response = "changed";
     assert.match(await submit(preview.previewId, true), /预设发生变化/);
     const path = join(root, "ref.png");
@@ -244,39 +192,8 @@ test("表单缺少确认值只给预览，预设或文件被替换时不会提�
     assert.equal(writes.length, 0);
 });
 
-test("显式对话模式下，即使支持表单，上传和各类生成均在对话确认后执行", async t => {
-    const { root, call, submit, ids, approvals, writes } = await setup(t, "chat", { name: "codex", personal: true });
-    await writeFile(join(root, "ref.png"), png);
-    const ref = await call("upload_reference", { path: "ref.png" });
-    assert.equal(ref.status, "awaiting_confirmation");
-    assert.match(ref.details.文件, /ref\.png$/);
-    assert.equal(writes.length, 0);
-    assert.equal((await submit(ref.previewId)).id, ids[0]);
-    assert.deepEqual(Buffer.from(await writes[0].arrayBuffer()), png);
-    for (const kind of ["image", "video", "music"]) {
-        const operationId = randomUUID(), model = "id-" + kind, before = writes.length;
-        const args = kind === "music" ? { operationId, model, mode: "song", description: "轻快" }
-            : { ...image, operationId, model, references: [ids[0]] };
-        const preview = await call("generate_" + kind, args);
-        assert.equal(preview.status, "awaiting_confirmation");
-        assert.match(preview.action, /收费/);
-        assert.match(preview.instructions, /用户/);
-        assert.equal(preview.details.账号, "Alice");
-        assert.equal(preview.details.操作ID, operationId);
-        assert.equal(preview.details.模型, kind);
-        assert.deepEqual(preview.details.参数, kind === "music" ? { mode: "song" } : { quality: "high" });
-        assert.equal(writes.length, before);
-        assert.equal((await submit(preview.previewId)).operationId, operationId);
-        const body = await writes[before].json();
-        assert.equal(body.prompt, kind === "music" ? "轻快" : image.prompt);
-        assert.equal(body.prompt, preview.details.内容);
-        assert.deepEqual(body.references, kind === "music" ? [] : [ids[0]]);
-    }
-    assert.equal(approvals.length, 0);
-});
-
-test("无表单客户端默认可取消预览，拒绝旧版、伪造、篡改和并发重放", async t => {
-    const { client, call, submit, writes } = await setup(t, "auto", { name: "antigravity-client", form: false });
+test("无表单客户端可取消预览，拒绝旧版、伪造、篡改和并发重放", async t => {
+    const { client, call, submit, writes } = await setup(t, { form: false });
     const old = await call("generate_image", image);
     const { previewId } = await call("generate_image", { ...image, prompt: "新内容" });
     await submit(old.previewId, true);
@@ -294,7 +211,7 @@ test("无表单客户端默认可取消预览，拒绝旧版、伪造、篡改�
 });
 
 test("对话模式换号、替换个人令牌和丢响应均使原预览失效", async t => {
-    const { call, submit, user, state, writes } = await setup(t, "chat", { name: "claude-code", personal: true });
+    const { call, submit, user, state, writes } = await setup(t, { personal: true });
     for (const field of ["subject", "accessToken"] as const) {
         const { previewId } = await call("generate_image", image);
         const before = user[field];
@@ -312,13 +229,15 @@ test("对话模式换号、替换个人令牌和丢响应均使原预览失效",
 });
 
 test("丢响应和冲突保留原 ID，unknown 不重提，身份服务异常不泄露原始错误", async t => {
-    const { call, state, writes } = await setup(t);
+    const { call, state, writes, submit } = await setup(t);
     state.response = "lost";
-    assert.ok((await call("generate_image", image, true)).includes(image.operationId));
+    const first = await call("generate_image", image);
+    assert.ok((await submit(first.previewId, true)).includes(image.operationId));
     assert.equal((await call("get_job", { operationId: image.operationId })).status, "unknown");
     assert.equal(writes.length, 1);
     state.response = "conflict";
-    assert.match(await call("generate_image", image, true), /operation_conflict/);
+    const next = await call("generate_image", image);
+    assert.match(await submit(next.previewId, true), /operation_conflict/);
     assert.equal(writes[0].url, writes[1].url);
     state.response = "503";
     assert.match(await call("list_models", {}, true), /authentication_unavailable/);

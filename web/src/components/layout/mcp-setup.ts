@@ -7,9 +7,9 @@ export function setupPrompt(origin: string, code?: string) {
 
 从 ${origin}${import.meta.env.BASE_URL}${fileName} 下载安装包，核对 SHA-256 为 ${sha256} 后解压到用户目录下的独立文件夹。使用 Node.js 22.16 或更高版本，在解压目录执行 npm ci --omit=dev --ignore-scripts。只有安装包校验值一致时才复用已有安装。
 
-用当前客户端的 MCP 管理命令注册或更新 creativeone，传输方式为 stdio。启动命令用 node 的绝对路径，参数依次为 --use-system-ca 和 creativeone.mjs 的绝对路径。设置 CREATIVEONE_ORIGIN=${origin}，保留已有 CREATIVEONE_WORKSPACE，首次安装时在下载目录创建 CreativeONE 文件夹并使用其绝对路径。使用个人令牌模式，不配置 IDONE 客户端。保留现有确认偏好，默认优先使用原生表单，不支持时改用对话确认。
+用当前客户端的 MCP 管理命令注册或更新 creativeone，传输方式为 stdio。启动命令用 node 的绝对路径，参数依次为 --use-system-ca 和 creativeone.mjs 的绝对路径。设置 CREATIVEONE_ORIGIN=${origin}，保留已有 CREATIVEONE_WORKSPACE，首次安装时在下载目录创建 CreativeONE 文件夹并使用其绝对路径。使用个人令牌模式，不配置 IDONE 客户端。
 
 ${login}
 
-重新加载 MCP，检查工具列表（默认包含 confirm_action），调用 login 和 list_models 验证连接，不上传文件、不提交生成。以后遇到 awaiting_confirmation，必须先展示操作详情和收费提示，等我明确回复后再调用 confirm_action，不得自行确认。${code ? `\n\n一次性授权码（10 分钟内有效）\n${code}` : ""}`;
+重新加载 MCP，检查工具列表包含 confirm_action，调用 login 和 list_models 验证连接，不上传文件、不提交生成。以后遇到 awaiting_confirmation，必须在聊天中展示操作详情和收费提示，等我下一条明确回复后再调用 confirm_action，不得自行确认。${code ? `\n\n一次性授权码（10 分钟内有效）\n${code}` : ""}`;
 }
